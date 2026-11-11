@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  frontend:
+    name: Frontend checks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  backend:
+    name: Backend checks
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: flowsuite_test
+          POSTGRES_USER: flowsuite
+          POSTGRES_PASSWORD: flowsuite_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U flowsuite -d flowsuite_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://flowsuite:flowsuite_ci_only@localhost:5432/flowsuite_ci_guard
+      TEST_DATABASE_URL: postgresql://flowsuite:flowsuite_ci_only@localhost:5432/flowsuite_test
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Apply Prisma migrations to isolated test database
+        run: npm run db:migrate:deploy
+        env:
+          DATABASE_URL: postgresql://flowsuite:flowsuite_ci_only@localhost:5432/flowsuite_test
+      - name: Lint
+        run: npm run lint
+      - name: Test with coverage
+        run: npm run test:coverage
+      - name: Build
+        run: npm run build

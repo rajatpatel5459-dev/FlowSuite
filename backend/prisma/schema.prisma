@@ -1,0 +1,312 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MembershipRole {
+  OWNER
+  ADMIN
+  MANAGER
+  MEMBER
+
+  @@map("membership_role")
+}
+
+enum MembershipStatus {
+  ACTIVE
+  INACTIVE
+
+  @@map("membership_status")
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+
+  @@map("invitation_status")
+}
+
+enum ProjectStatus {
+  ACTIVE
+  ARCHIVED
+
+  @@map("project_status")
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+
+  @@map("task_status")
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  EXPIRED
+
+  @@map("subscription_status")
+}
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+
+  @@map("billing_cycle")
+}
+
+enum UsageMetric {
+  SEATS
+  PROJECTS
+  API_REQUESTS
+
+  @@map("usage_metric")
+}
+
+model Organization {
+  id                 String              @id @default(uuid()) @db.Uuid
+  name               String
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  memberships        Membership[]
+  invitations        Invitation[]
+  projects           Project[]
+  projectAssignments ProjectAssignment[]
+  tasks              Task[]
+  customers          Customer[]
+  subscription       Subscription?
+  usageCounters      UsageCounter[]
+
+  @@map("organizations")
+}
+
+model User {
+  id                  String               @id @default(uuid()) @db.Uuid
+  name                String
+  email               String               @unique
+  passwordHash        String               @map("password_hash")
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  membership          Membership?
+  refreshSessions     RefreshSession[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@map("users")
+}
+
+model Membership {
+  id                 String              @id @default(uuid()) @db.Uuid
+  organizationId     String              @map("organization_id") @db.Uuid
+  userId             String              @unique @map("user_id") @db.Uuid
+  role               MembershipRole
+  status             MembershipStatus    @default(ACTIVE)
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectAssignments ProjectAssignment[]
+  assignedTasks      Task[]              @relation("TaskAssignee")
+
+  @@unique([id, organizationId])
+  @@index([organizationId, role, status])
+  @@map("memberships")
+}
+
+model Invitation {
+  id                  String           @id @default(uuid()) @db.Uuid
+  organizationId      String           @map("organization_id") @db.Uuid
+  inviterMembershipId String           @map("inviter_membership_id") @db.Uuid
+  email               String
+  role                MembershipRole   @default(MEMBER)
+  tokenHash           String           @unique @map("token_hash")
+  status              InvitationStatus @default(PENDING)
+  expiresAt           DateTime         @map("expires_at") @db.Timestamptz(6)
+  acceptedAt          DateTime?        @map("accepted_at") @db.Timestamptz(6)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization        Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([id, organizationId])
+  @@index([organizationId, status, expiresAt])
+  @@index([organizationId, email])
+  @@map("invitations")
+}
+
+model Project {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @map("organization_id") @db.Uuid
+  name           String
+  description    String?
+  status         ProjectStatus       @default(ACTIVE)
+  archivedAt     DateTime?           @map("archived_at") @db.Timestamptz(6)
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization   Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignments    ProjectAssignment[]
+  tasks          Task[]
+
+  @@unique([id, organizationId])
+  @@index([organizationId, status])
+  @@map("projects")
+}
+
+model ProjectAssignment {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  projectId      String       @map("project_id") @db.Uuid
+  membershipId   String       @map("membership_id") @db.Uuid
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project        Project      @relation(fields: [projectId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  membership     Membership   @relation(fields: [membershipId, organizationId], references: [id, organizationId], onDelete: Cascade)
+
+  @@unique([projectId, membershipId])
+  @@index([organizationId, membershipId])
+  @@map("project_assignments")
+}
+
+model Task {
+  id                   String       @id @default(uuid()) @db.Uuid
+  organizationId       String       @map("organization_id") @db.Uuid
+  projectId            String       @map("project_id") @db.Uuid
+  assigneeMembershipId String?      @map("assignee_membership_id") @db.Uuid
+  title                String
+  description          String?
+  status               TaskStatus   @default(TODO)
+  dueAt                DateTime?    @map("due_at") @db.Timestamptz(6)
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization         Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  project              Project      @relation(fields: [projectId, organizationId], references: [id, organizationId], onDelete: Cascade)
+  assignee             Membership?  @relation("TaskAssignee", fields: [assigneeMembershipId, organizationId], references: [id, organizationId], onDelete: Restrict)
+
+  @@unique([id, organizationId])
+  @@index([organizationId, projectId, status])
+  @@index([organizationId, assigneeMembershipId, status])
+  @@map("tasks")
+}
+
+model Customer {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  name           String
+  email          String?
+  phone          String?
+  archivedAt     DateTime?    @map("archived_at") @db.Timestamptz(6)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([id, organizationId])
+  @@index([organizationId, archivedAt])
+  @@index([organizationId, email])
+  @@map("customers")
+}
+
+model Plan {
+  id                  String         @id @default(uuid()) @db.Uuid
+  name                String         @unique
+  monthlyPrice        Decimal        @map("monthly_price") @db.Decimal(10, 2)
+  currency            String         @default("INR") @db.Char(3)
+  seatLimit           Int            @map("seat_limit")
+  projectLimit        Int?           @map("project_limit")
+  apiRequestsPerMonth Int            @map("api_requests_per_month")
+  features            Json           @default("{}")
+  createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+  subscriptions       Subscription[]
+
+  @@map("plans")
+}
+
+model Subscription {
+  id                   String             @id @default(uuid()) @db.Uuid
+  organizationId       String             @unique @map("organization_id") @db.Uuid
+  planId               String             @map("plan_id") @db.Uuid
+  status               SubscriptionStatus @default(ACTIVE)
+  billingCycle         BillingCycle       @default(MONTHLY) @map("billing_cycle")
+  renewsAt             DateTime?          @map("renews_at") @db.Timestamptz(6)
+  stripeCustomerId     String?            @unique @map("stripe_customer_id")
+  stripeSubscriptionId String?            @unique @map("stripe_subscription_id")
+  createdAt            DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization         Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan                 Plan               @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@index([planId, status])
+  @@map("subscriptions")
+}
+
+model UsageCounter {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  metric         UsageMetric
+  periodStart    DateTime     @map("period_start") @db.Timestamptz(6)
+  periodEnd      DateTime     @map("period_end") @db.Timestamptz(6)
+  value          Int          @default(0)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, metric, periodStart])
+  @@index([organizationId, periodEnd])
+  @@map("usage_counters")
+}
+
+model AuditLog {
+  id                String          @id @default(uuid()) @db.Uuid
+  organizationId    String          @map("organization_id") @db.Uuid
+  organizationName  String          @map("organization_name")
+  actorMembershipId String?         @map("actor_membership_id") @db.Uuid
+  actorUserId       String?         @map("actor_user_id") @db.Uuid
+  actorName         String          @map("actor_name")
+  actorEmail        String?         @map("actor_email")
+  actorRole         MembershipRole? @map("actor_role")
+  action            String
+  targetType        String?         @map("target_type")
+  targetId          String?         @map("target_id")
+  metadata          Json            @default("{}")
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, actorMembershipId, createdAt])
+  @@index([organizationId, targetType, targetId])
+  @@map("audit_logs")
+}
+
+model RefreshSession {
+  id              String    @id @default(uuid()) @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  familyId        String    @map("family_id") @db.Uuid
+  tokenHash       String    @unique @map("token_hash")
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  rotatedAt       DateTime? @map("rotated_at") @db.Timestamptz(6)
+  revokedAt       DateTime? @map("revoked_at") @db.Timestamptz(6)
+  reuseDetectedAt DateTime? @map("reuse_detected_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([familyId])
+  @@map("refresh_sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("password_reset_tokens")
+}

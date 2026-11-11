@@ -1,0 +1,1717 @@
+openapi: 3.1.0
+info:
+  title: FlowSuite API
+  version: 1.0.0
+  description: |
+    OpenAPI documentation for the backend routes currently mounted by Express.
+    The backend prefix is `/v1`; `/api/v1` is only used by the frontend development
+    proxy and is not the backend route prefix.
+
+    Every workspace resource is scoped to the organization derived from the
+    authenticated user's active membership. Clients must not send an organization
+    identifier to select a tenant. The API derives organization and role on the
+    server, applies server-side authorization, and returns not-found for
+    organization-scoped resources outside the caller's tenant.
+
+    The access JWT is returned in JSON and is expected in the `Authorization:
+    Bearer` header. The refresh credential is an HttpOnly cookie and is not
+    available to JavaScript. Login and registration set refresh and CSRF cookies.
+    Refresh and logout require the refresh cookie, the CSRF cookie mirrored in
+    `X-CSRF-Token`, and an exact trusted `Origin`. The CSRF cookie is readable by
+    the SPA; the refresh cookie is not. Cookie-authenticated mutations must use
+    the same CSRF/origin protection. Workspace APIs in this specification use
+    bearer authentication and do not rely on ambient cookies.
+  contact:
+    name: FlowSuite
+servers:
+  - url: http://localhost:3000
+    description: Local backend (use `/v1` paths)
+tags:
+  - name: Health
+    description: Liveness endpoint.
+  - name: Authentication
+    description: Registration, login, refresh, logout, current-user, and password-reset operations.
+  - name: Invitations
+    description: Public invitation resolution and acceptance.
+  - name: Organization
+    description: Organization profile, membership, invitations, and assignable-member operations.
+  - name: Projects
+    description: Organization-scoped project management and assignments.
+  - name: Tasks
+    description: Organization-scoped task management.
+  - name: Customers
+    description: Organization-scoped customer management.
+  - name: Dashboard
+    description: Role-scoped dashboard summaries and activity.
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Check API health
+      security: []
+      responses:
+        '200':
+          description: API is responding
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service]
+                properties:
+                  status: { const: ok }
+                  service: { const: flowsuite-api }
+        '400':
+          description: A malformed JSON request body was rejected by the global JSON parser
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/auth/register:
+    post:
+      tags: [Authentication]
+      operationId: registerAccount
+      summary: Register an account and create its organization
+      description: Creates a user, an active OWNER membership, a Free subscription and a refresh session. Email is trimmed and lowercased. Password must be at least 12 characters and no more than 72 UTF-8 bytes.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password, organizationName]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                email: { $ref: '#/components/schemas/Email' }
+                password: { type: string, minLength: 12, description: Maximum 72 UTF-8 bytes. }
+                organizationName: { type: string, minLength: 1, maxLength: 160 }
+      responses:
+        '201':
+          description: Account created. Refresh and CSRF cookies are set.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/AuthCookies'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthSession' }
+        '400':
+          description: Invalid registration fields or password
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              examples:
+                invalidInput:
+                  value: { error: { code: INVALID_INPUT, message: "Enter a valid email and a password of at least 12 characters (maximum 72 UTF-8 bytes)" } }
+        '409':
+          description: An account already exists for the email
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              examples:
+                emailExists:
+                  value: { error: { code: EMAIL_EXISTS, message: "An account with this email already exists" } }
+        '503':
+          description: Default plan configuration is unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/auth/login:
+    post:
+      tags: [Authentication]
+      operationId: login
+      summary: Authenticate with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { $ref: '#/components/schemas/Email' }
+                password: { type: string, minLength: 1, description: Maximum 72 UTF-8 bytes. }
+      responses:
+        '200':
+          description: Authenticated. Refresh and CSRF cookies are set.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/AuthCookies'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthSession' }
+        '401':
+          description: Invalid credentials or inactive membership
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              examples:
+                unauthenticated:
+                  value: { error: { code: UNAUTHENTICATED, message: "Authentication failed" } }
+
+  /v1/auth/refresh:
+    post:
+      tags: [Authentication]
+      operationId: refreshSession
+      summary: Rotate the refresh credential
+      description: Requires an exact trusted Origin, a valid signed double-submit CSRF token, and the active refresh cookie. Reuse of a rotated refresh credential revokes its token family.
+      security:
+        - refreshCookie: []
+          csrfHeader: []
+          trustedOrigin: []
+      responses:
+        '200':
+          description: Refresh session rotated; new refresh and CSRF cookies are set.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/AuthCookies'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthSession' }
+        '401':
+          description: Missing, expired, revoked or reused refresh credential
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearedAuthCookies'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '403':
+          description: Origin or CSRF validation rejected the request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/auth/logout:
+    post:
+      tags: [Authentication]
+      operationId: logout
+      summary: Revoke the current refresh session
+      description: Requires an exact trusted Origin and a valid signed double-submit CSRF token. Clears the refresh and CSRF cookies.
+      security:
+        - csrfHeader: []
+          trustedOrigin: []
+      responses:
+        '204':
+          description: Session revoked if present; cookies cleared
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/ClearedAuthCookies'
+        '403':
+          description: Origin or CSRF validation rejected the request
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/auth/password-reset/request:
+    post:
+      tags: [Authentication]
+      operationId: requestPasswordReset
+      summary: Request password reset instructions
+      description: Returns a neutral response whether or not an account exists. Reset email is delivered through the configured local Mailpit service.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { $ref: '#/components/schemas/Email' }
+      responses:
+        '202':
+          description: Request accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MessageResponse' }
+              example:
+                message: "If an account exists for this address, password reset instructions will be sent."
+        '400':
+          description: Invalid email address
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: Email delivery unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/auth/forgot-password:
+    post:
+      tags: [Authentication]
+      operationId: requestPasswordResetLegacy
+      summary: Compatibility alias for requesting password reset
+      description: Same behavior and request/response contract as `/v1/auth/password-reset/request`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { $ref: '#/components/schemas/Email' }
+      responses:
+        '202':
+          description: Request accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MessageResponse' }
+        '400':
+          description: Invalid email address
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: Email delivery unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/auth/password-reset/confirm:
+    post:
+      tags: [Authentication]
+      operationId: confirmPasswordReset
+      summary: Set a new password with a reset token
+      description: Reset token is single-use and expires after one hour. Successful reset revokes the user's refresh sessions.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string, minLength: 1, maxLength: 256 }
+                password: { type: string, minLength: 12, description: Maximum 72 UTF-8 bytes. }
+      responses:
+        '200':
+          description: Password changed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MessageResponse' }
+        '400':
+          description: Invalid input, invalid token, or expired token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              examples:
+                invalidResetToken:
+                  value: { error: { code: INVALID_RESET_TOKEN, message: "Reset link is invalid or expired" } }
+
+  /v1/auth/reset-password:
+    post:
+      tags: [Authentication]
+      operationId: confirmPasswordResetLegacy
+      summary: Compatibility alias for confirming password reset
+      description: Same behavior and request/response contract as `/v1/auth/password-reset/confirm`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string, minLength: 1, maxLength: 256 }
+                password: { type: string, minLength: 12, description: Maximum 72 UTF-8 bytes. }
+      responses:
+        '200':
+          description: Password changed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MessageResponse' }
+        '400':
+          description: Invalid input, invalid token, or expired token
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/auth/me:
+    get:
+      tags: [Authentication]
+      operationId: getCurrentUser
+      summary: Read the current authenticated user
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current user and active organization membership
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+        '401':
+          description: Missing or invalid access token or inactive membership
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/invitations/resolve:
+    post:
+      tags: [Invitations]
+      operationId: resolveInvitation
+      summary: Resolve a public invitation token
+      description: Token is sent in JSON, not in the request URL. Returns the invited role without disclosing the token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: { type: string, minLength: 1, maxLength: 256 }
+      responses:
+        '200':
+          description: Invitation details
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invitation]
+                properties:
+                  invitation:
+                    type: object
+                    required: [email, organizationName, role, expiresAt]
+                    properties:
+                      email: { $ref: '#/components/schemas/Email' }
+                      organizationName: { type: string }
+                      role: { $ref: '#/components/schemas/InvitationRole' }
+                      expiresAt: { type: string, format: date-time }
+        '400':
+          description: Invalid request body or token value
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Invitation not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Invitation already accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '410':
+          description: Invitation expired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/invitations/accept:
+    post:
+      tags: [Invitations]
+      operationId: acceptInvitation
+      summary: Accept an invitation
+      description: Public token-based operation. New users provide name and a strong password. Existing accounts without a membership provide their password; their existing name is retained. Accounts already belonging to an organization are rejected. The accepted membership receives the role stored on the invitation.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, password]
+              properties:
+                token: { type: string, minLength: 1, maxLength: 256 }
+                name: { type: string, minLength: 1, maxLength: 120, description: Required for a new account; ignored for an existing unassigned account. }
+                password: { type: string, minLength: 1, description: New accounts require at least 12 characters; all passwords are limited to 72 UTF-8 bytes. }
+      responses:
+        '201':
+          description: Invitation accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, user, organization]
+                properties:
+                  message: { type: string }
+                  user:
+                    type: object
+                    required: [id, name, email]
+                    properties:
+                      id: { $ref: '#/components/schemas/Uuid' }
+                      name: { type: string }
+                      email: { $ref: '#/components/schemas/Email' }
+                  organization:
+                    type: object
+                    required: [id, name, role]
+                    properties:
+                      id: { $ref: '#/components/schemas/Uuid' }
+                      name: { type: string }
+                      role: { $ref: '#/components/schemas/InvitationRole' }
+        '400':
+          description: Invalid fields or weak password
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '401':
+          description: Existing account password did not match
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Invitation not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Invitation used, email already exists, or account already belongs to an organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '410':
+          description: Invitation expired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: Organization subscription is not configured
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/organization:
+    get:
+      tags: [Organization]
+      operationId: getOrganization
+      summary: Read the current organization
+      description: The organization is derived from the caller's active membership.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Organization profile
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Organization' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Organization not found
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    patch:
+      tags: [Organization]
+      operationId: updateOrganization
+      summary: Update the organization name
+      description: Owner only. The organization ID is taken from authenticated membership, not the request.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 160 }
+      responses:
+        '200':
+          description: Updated organization
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Organization' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/organization/members:
+    get:
+      tags: [Organization]
+      operationId: listMembers
+      summary: List organization members
+      description: Owner and Admin only. Results are scoped to the caller's organization and ordered by membership creation time, then ID.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Paginated memberships
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MembershipList' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/organization/assignable-members:
+    get:
+      tags: [Organization]
+      operationId: listAssignableMembers
+      summary: List active members available for assignment
+      description: Owner, Admin, and Manager. Returns active memberships in the caller's organization, ordered by creation time and ID.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Active assignable memberships
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, role, user]
+                      properties:
+                        id: { $ref: '#/components/schemas/Uuid' }
+                        role: { $ref: '#/components/schemas/MembershipRole' }
+                        user:
+                          type: object
+                          required: [id, name]
+                          properties:
+                            id: { $ref: '#/components/schemas/Uuid' }
+                            name: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/organization/members/{membershipId}:
+    parameters:
+      - name: membershipId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    patch:
+      tags: [Organization]
+      operationId: changeMemberRole
+      summary: Change an existing member's role
+      description: Owner only; organization-scoped. Multiple Owners are allowed. The active last Owner cannot be demoted.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role]
+              properties:
+                role: { $ref: '#/components/schemas/MembershipRole' }
+      responses:
+        '200':
+          description: Updated membership
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Membership' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Membership not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Attempt to demote the last active Owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    delete:
+      tags: [Organization]
+      operationId: removeMember
+      summary: Remove a member
+      description: Owner only; organization-scoped. Revokes the removed user's refresh sessions and clears their task assignments. The active last Owner cannot be removed.
+      security:
+        - bearerAuth: []
+      responses:
+        '204':
+          description: Membership removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Membership not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Attempt to remove the last active Owner
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/organization/invitations:
+    get:
+      tags: [Invitations]
+      operationId: listInvitations
+      summary: List organization invitations
+      description: Owner and Admin only; scoped to the caller's organization. Ordered newest first, then ID.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Paginated invitation history
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InvitationList' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Invitations]
+      operationId: createInvitation
+      summary: Invite a user by email
+      description: |
+        Owner may assign ADMIN, MANAGER, or MEMBER. Admin may assign MANAGER or
+        MEMBER. Manager and Member cannot invite; OWNER cannot be assigned.
+        Email is trimmed and lowercased. Duplicate active pending invitations and
+        users already belonging to an organization are rejected. Pending
+        invitations reserve a seat and expire after seven days. The invitation
+        token is hashed at rest and is never included in the response.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, role]
+              properties:
+                email: { $ref: '#/components/schemas/Email' }
+                role: { $ref: '#/components/schemas/InvitationRole' }
+      responses:
+        '201':
+          description: Invitation created and email dispatched
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invitation]
+                properties:
+                  invitation:
+                    type: object
+                    required: [id, email, role, status, expiresAt]
+                    properties:
+                      id: { $ref: '#/components/schemas/Uuid' }
+                      email: { $ref: '#/components/schemas/Email' }
+                      role: { $ref: '#/components/schemas/InvitationRole' }
+                      status: { const: PENDING }
+                      expiresAt: { type: string, format: date-time }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Inviter cannot invite or assign the requested role
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Existing organization membership, duplicate pending invitation, or seat limit reached
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              examples:
+                alreadyMember:
+                  value: { error: { code: ALREADY_IN_ORGANIZATION, message: "This user is already a member of this organization." } }
+                pendingInvitation:
+                  value: { error: { code: INVITATION_PENDING, message: "A pending invitation already exists for this email" } }
+                seatLimit:
+                  value: { error: { code: SEAT_LIMIT_REACHED, message: "The organization has no available seat" } }
+        '503':
+          description: Subscription is not configured
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/projects:
+    get:
+      tags: [Projects]
+      operationId: listProjects
+      summary: List visible projects
+      description: Owner/Admin/Manager see organization projects. Member sees projects directly assigned to them or containing a task assigned to them. Results are ordered by updatedAt descending, then ID ascending.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Paginated projects with caller-visible assignments and task counts
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectList' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Projects]
+      operationId: createProject
+      summary: Create a project
+      description: Owner, Admin, or Manager. Enforces the plan's active-project limit.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 160 }
+                description: { type: [string, 'null'], maxLength: 5000 }
+      responses:
+        '201':
+          description: Project created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Project' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Active project limit reached
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: Subscription is not configured
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/projects/{projectId}:
+    parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    get:
+      tags: [Projects]
+      operationId: getProject
+      summary: Read a project
+      description: Organization-scoped and filtered by Member project visibility.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Project with assignments and task count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Project' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Project not found or not visible to the caller
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    patch:
+      tags: [Projects]
+      operationId: updateProject
+      summary: Update project fields or direct assignments
+      description: Owner, Admin, or Manager. Assignment replacement is organization-scoped and validates active members. Reactivating an archived project rechecks project capacity.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 1, maxLength: 160 }
+                description: { type: [string, 'null'], maxLength: 5000 }
+                status: { $ref: '#/components/schemas/ProjectStatus' }
+                assignedMembershipIds:
+                  type: array
+                  items: { $ref: '#/components/schemas/Uuid' }
+      responses:
+        '200':
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Project' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Project not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Project capacity exceeded while reactivating
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: Subscription is not configured
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/projects/{projectId}/members:
+    parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    put:
+      tags: [Projects]
+      operationId: replaceProjectMembers
+      summary: Replace direct project assignments
+      description: Owner, Admin, or Manager. All membership IDs must be active members of the caller's organization. An empty array removes all assignments.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [membershipIds]
+              properties:
+                membershipIds:
+                  type: array
+                  items: { $ref: '#/components/schemas/Uuid' }
+      responses:
+        '204':
+          description: Assignments replaced
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Project not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/projects/{projectId}/archive:
+    parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [Projects]
+      operationId: archiveProject
+      summary: Archive a project
+      description: Owner, Admin, or Manager. Repeated archive is idempotent.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Archived project; repeated requests return the selected id and status fields
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item:
+                    anyOf:
+                      - { $ref: '#/components/schemas/Project' }
+                      - type: object
+                        required: [id, status]
+                        properties:
+                          id: { $ref: '#/components/schemas/Uuid' }
+                          status: { const: ARCHIVED }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Project not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/tasks:
+    get:
+      tags: [Tasks]
+      operationId: listTasks
+      summary: List tasks
+      description: Owner/Admin/Manager see organization tasks; Member sees their assigned tasks. Optional projectId and status filters are supported. Ordered by updatedAt descending, then ID ascending.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - name: projectId
+          in: query
+          schema: { $ref: '#/components/schemas/Uuid' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/TaskStatus' }
+      responses:
+        '200':
+          description: Paginated tasks with project and assignee summaries
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskList' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /v1/tasks/{taskId}:
+    parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    get:
+      tags: [Tasks]
+      operationId: getTask
+      summary: Read a task
+      description: Organization-scoped; Member can read only tasks assigned to them.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Task with project and assignee summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Task' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Task not found or not visible to the caller
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    patch:
+      tags: [Tasks]
+      operationId: updateTask
+      summary: Update a task
+      description: Owner/Manager can update task fields and assign; Admin can update task fields but cannot assign; Member can update only status on their own assigned task.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                title: { type: string, minLength: 1, maxLength: 240 }
+                description: { type: [string, 'null'], maxLength: 5000 }
+                dueAt: { type: [string, 'null'], description: "Any string accepted by JavaScript Date parsing; null or an empty string clears the due date." }
+                status: { $ref: '#/components/schemas/TaskStatus' }
+                assigneeMembershipId:
+                  anyOf:
+                    - { $ref: '#/components/schemas/Uuid' }
+                    - { type: 'null' }
+      responses:
+        '200':
+          description: Updated task
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Task' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Role cannot perform requested task update or assignment
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '404':
+          description: Task not found in the caller's organization or not assigned to a Member
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/projects/{projectId}/tasks:
+    parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    get:
+      tags: [Tasks]
+      operationId: listProjectTasks
+      summary: List tasks in a project
+      description: Organization- and visibility-scoped; Members see only their assigned tasks and only in a visible project. Ordered by creation time descending, then ID ascending.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Paginated project tasks
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskList' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Project not found or not visible
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    post:
+      tags: [Tasks]
+      operationId: createProjectTask
+      summary: Create a task in a project
+      description: Owner or Manager only. Assignee, if supplied, must be active and in the same organization. Archived projects reject task creation.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title]
+              properties:
+                title: { type: string, minLength: 1, maxLength: 240 }
+                description: { type: [string, 'null'], maxLength: 5000 }
+                dueAt: { type: [string, 'null'], description: "Any string accepted by JavaScript Date parsing; null or an empty string clears the due date." }
+                assigneeMembershipId:
+                  oneOf:
+                    - { $ref: '#/components/schemas/Uuid' }
+                    - { type: 'null' }
+      responses:
+        '201':
+          description: Task created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Task' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Project not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: Tasks cannot be added to an archived project
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/customers:
+    get:
+      tags: [Customers]
+      operationId: listCustomers
+      summary: List customers
+      description: Owner, Admin, or Manager only. Defaults to active customers, ordered by updatedAt descending, then ID ascending.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - name: q
+          in: query
+          description: Case-insensitive substring search over name and email.
+          schema: { type: string }
+        - name: includeArchived
+          in: query
+          description: Set true to include archived customers; false or omitted returns only active customers.
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Paginated customers
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CustomerList' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Customers]
+      operationId: createCustomer
+      summary: Create a customer
+      description: Owner, Admin, or Manager only. Email and phone are optional; empty values are stored as null.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                email: { oneOf: [{ $ref: '#/components/schemas/Email' }, { type: 'null' }] }
+                phone: { type: [string, 'null'], maxLength: 40 }
+      responses:
+        '201':
+          description: Customer created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Customer' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/customers/{customerId}:
+    parameters:
+      - name: customerId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    get:
+      tags: [Customers]
+      operationId: getCustomer
+      summary: Read a customer
+      description: Owner, Admin, or Manager only; organization-scoped.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Customer record
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Customer' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Customer not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    patch:
+      tags: [Customers]
+      operationId: updateCustomer
+      summary: Update customer fields
+      description: Owner, Admin, or Manager only; organization-scoped. At least one field is required.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                email: { oneOf: [{ $ref: '#/components/schemas/Email' }, { type: 'null' }] }
+                phone: { type: [string, 'null'], maxLength: 40 }
+      responses:
+        '200':
+          description: Updated customer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/Customer' }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Customer not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/customers/{customerId}/archive:
+    parameters:
+      - name: customerId
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Uuid' }
+    post:
+      tags: [Customers]
+      operationId: archiveCustomer
+      summary: Archive a customer
+      description: Owner, Admin, or Manager only; organization-scoped. Repeated archive is idempotent.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Archived customer; repeated requests return only id and archivedAt
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item:
+                    anyOf:
+                      - { $ref: '#/components/schemas/Customer' }
+                      - type: object
+                        required: [id, archivedAt]
+                        properties:
+                          id: { $ref: '#/components/schemas/Uuid' }
+                          archivedAt: { type: string, format: date-time }
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Customer not found in the caller's organization
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  /v1/dashboard:
+    get:
+      tags: [Dashboard]
+      operationId: getDashboard
+      summary: Read role-scoped dashboard data
+      description: Authenticated organization member. Member metrics and summaries include only assigned tasks/projects and have null activeCustomers; activity is scoped by role.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current workspace metrics, up to five active projects, and up to five recent audit events
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dashboard' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 15-minute access JWT returned by register, login, and refresh. Send in Authorization header; clients should retain it in memory.
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: flowsuite_refresh
+      description: HttpOnly refresh credential cookie; 30-day absolute session lifetime, rotated on refresh.
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Must equal the signed token in the flowsuite_csrf cookie.
+    trustedOrigin:
+      type: apiKey
+      in: header
+      name: Origin
+      description: Must exactly match a configured trusted web origin.
+  headers:
+    AuthCookies:
+      description: Set-Cookie headers for flowsuite_refresh (HttpOnly) and flowsuite_csrf (SPA-readable). Secure and SameSite behavior depends on environment.
+      schema: { type: string }
+    ClearedAuthCookies:
+      description: Set-Cookie headers expiring flowsuite_refresh and flowsuite_csrf.
+      schema: { type: string }
+  parameters:
+    Page:
+      name: page
+      in: query
+      description: Positive one-based page number.
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      description: Positive page size, maximum 100.
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+  responses:
+    InvalidInput:
+      description: Invalid request fields, parameters, or values
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error:
+              code: INVALID_INPUT
+              message: "pageSize must not exceed 100"
+    Unauthorized:
+      description: Missing/invalid access JWT or inactive organization membership
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { code: UNAUTHENTICATED, message: "Authentication required" }
+    Forbidden:
+      description: Authenticated role is not permitted to perform the operation
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { code: FORBIDDEN, message: "Insufficient organization role" }
+  schemas:
+    Uuid:
+      type: string
+      format: uuid
+    Email:
+      type: string
+      format: email
+      maxLength: 254
+    MembershipRole:
+      type: string
+      enum: [OWNER, ADMIN, MANAGER, MEMBER]
+    InvitationRole:
+      type: string
+      enum: [ADMIN, MANAGER, MEMBER]
+      description: OWNER is intentionally not assignable through invitations.
+    MembershipStatus:
+      type: string
+      enum: [ACTIVE, INACTIVE]
+    InvitationStatus:
+      type: string
+      enum: [PENDING, ACCEPTED]
+    ProjectStatus:
+      type: string
+      enum: [ACTIVE, ARCHIVED]
+    TaskStatus:
+      type: string
+      enum: [TODO, IN_PROGRESS, DONE]
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    AuthSession:
+      type: object
+      required: [accessToken, user]
+      properties:
+        accessToken: { type: string }
+        user: { $ref: '#/components/schemas/User' }
+    User:
+      type: object
+      required: [id, name, email, organization]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        name: { type: string }
+        email: { $ref: '#/components/schemas/Email' }
+        organization:
+          type: object
+          required: [id, name, role]
+          properties:
+            id: { $ref: '#/components/schemas/Uuid' }
+            name: { type: string }
+            role: { $ref: '#/components/schemas/MembershipRole' }
+    Organization:
+      type: object
+      required: [id, name, createdAt, updatedAt]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        name: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Membership:
+      type: object
+      required: [id, organizationId, userId, role, status, createdAt, updatedAt, user]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        organizationId: { $ref: '#/components/schemas/Uuid' }
+        userId: { $ref: '#/components/schemas/Uuid' }
+        role: { $ref: '#/components/schemas/MembershipRole' }
+        status: { $ref: '#/components/schemas/MembershipStatus' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        user:
+          type: object
+          required: [id, name, email]
+          properties:
+            id: { $ref: '#/components/schemas/Uuid' }
+            name: { type: string }
+            email: { $ref: '#/components/schemas/Email' }
+    Invitation:
+      type: object
+      required: [id, inviterMembershipId, email, role, status, expiresAt, acceptedAt, createdAt]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        inviterMembershipId: { $ref: '#/components/schemas/Uuid' }
+        email: { $ref: '#/components/schemas/Email' }
+        role: { $ref: '#/components/schemas/InvitationRole' }
+        status: { $ref: '#/components/schemas/InvitationStatus' }
+        expiresAt: { type: string, format: date-time }
+        acceptedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+    Project:
+      type: object
+      required: [id, organizationId, name, description, status, archivedAt, createdAt, updatedAt]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        organizationId: { $ref: '#/components/schemas/Uuid' }
+        name: { type: string }
+        description: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/ProjectStatus' }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        assignments:
+          type: array
+          items: { type: object }
+        _count:
+          type: object
+          properties:
+            tasks: { type: integer }
+    Task:
+      type: object
+      required: [id, organizationId, projectId, assigneeMembershipId, title, description, status, dueAt, createdAt, updatedAt]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        organizationId: { $ref: '#/components/schemas/Uuid' }
+        projectId: { $ref: '#/components/schemas/Uuid' }
+        assigneeMembershipId: { type: [string, 'null'], format: uuid }
+        title: { type: string }
+        description: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/TaskStatus' }
+        dueAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        project:
+          type: object
+          properties:
+            id: { $ref: '#/components/schemas/Uuid' }
+            name: { type: string }
+            status: { $ref: '#/components/schemas/ProjectStatus' }
+        assignee:
+          oneOf:
+            - type: 'null'
+            - type: object
+              properties:
+                id: { $ref: '#/components/schemas/Uuid' }
+                user:
+                  type: object
+                  properties:
+                    id: { $ref: '#/components/schemas/Uuid' }
+                    name: { type: string }
+    Customer:
+      type: object
+      required: [id, organizationId, name, email, phone, archivedAt, createdAt, updatedAt]
+      properties:
+        id: { $ref: '#/components/schemas/Uuid' }
+        organizationId: { $ref: '#/components/schemas/Uuid' }
+        name: { type: string }
+        email: { oneOf: [{ $ref: '#/components/schemas/Email' }, { type: 'null' }] }
+        phone: { type: [string, 'null'] }
+        archivedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Pagination:
+      type: object
+      required: [page, pageSize, total]
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+    MembershipList:
+      allOf:
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Membership' }
+    InvitationList:
+      allOf:
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Invitation' }
+    ProjectList:
+      allOf:
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Project' }
+    TaskList:
+      allOf:
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Task' }
+    CustomerList:
+      allOf:
+        - $ref: '#/components/schemas/Pagination'
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/Customer' }
+    Dashboard:
+      type: object
+      required: [metrics, projectSummary, recentActivity]
+      properties:
+        metrics:
+          type: object
+          required: [activeProjects, tasks, activeCustomers]
+          properties:
+            activeProjects: { type: integer }
+            tasks:
+              type: object
+              required: [TODO, IN_PROGRESS, DONE]
+              properties:
+                TODO: { type: integer }
+                IN_PROGRESS: { type: integer }
+                DONE: { type: integer }
+            activeCustomers: { type: [integer, 'null'] }
+        projectSummary:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [id, name, status, taskCount]
+            properties:
+              id: { $ref: '#/components/schemas/Uuid' }
+              name: { type: string }
+              status: { $ref: '#/components/schemas/ProjectStatus' }
+              taskCount: { type: integer }
+        recentActivity:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [id, action, targetType, targetId, actorName, createdAt]
+            properties:
+              id: { $ref: '#/components/schemas/Uuid' }
+              action: { type: string }
+              targetType: { type: string }
+              targetId: { type: string }
+              actorName: { type: string }
+              createdAt: { type: string, format: date-time }
