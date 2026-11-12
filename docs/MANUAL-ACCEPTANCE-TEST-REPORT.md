@@ -200,3 +200,32 @@ Additional Owner cross-organization read/update checks and project/task authoriz
 **Updated Report Status:** Manual acceptance scenarios and the listed automated backend authorization checks documented.
 
 **Overall Project Status:** Phase 2 final acceptance review is still pending. Phase 3 billing, usage tracking, audit browsing and cloud deployment requirements remain incomplete or unverified.
+
+## 10. Updated Tenant Isolation Acceptance — 13 November 2026
+
+A second organization was registered and used for manual tenant-isolation verification.
+
+| ID | Test Scenario | Actual Result | Status |
+|---|---|---|---|
+| TEN-05 | Verify Organization A projects are hidden in Organization B | Organization A projects not visible | PASS |
+| TEN-06 | Verify Organization A tasks are hidden in Organization B | Organization A tasks not visible | PASS |
+| TEN-07 | Verify Organization A customers are hidden in Organization B | Organization A customers not visible | PASS |
+| TEN-08 | Foreign-organization task GET and PATCH authorization | API returns 404 Not Found | PASS |
+
+### Updated Automated Verification
+
+| Check | Result | Status |
+|---|---:|---|
+| Module integration tests | 39 passed, 0 failed | PASS |
+| Foreign task GET test | Passed | PASS |
+| Foreign task PATCH test | Passed | PASS |
+| Project tenant-isolation tests | Passed | PASS |
+| Customer tenant-isolation tests | Passed | PASS |
+
+**Updated Tenant Isolation Result:** Manual list-visibility checks and automated cross-organization authorization tests passed.
+
+**Note:** These results cover the scenarios listed above, not every possible API endpoint.
+
+---
+
+**Updated Phase 2 Acceptance Evidence:** Tenant isolation and previously documented four-role permission scenarios verified. Final Phase 2 sign-off remains subject to review of the complete acceptance checklist.

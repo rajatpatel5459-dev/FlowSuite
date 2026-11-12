@@ -393,6 +393,25 @@ integration('Phase 2 tenant APIs', () => {
       .set('Authorization', owner.authorization).send({ title: 'Missing task' }).expect(404)
   })
 
+  it('prevents cross-organization task access and updates', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const foreignProject = await createProject(otherOwner.organization.id)
+    const foreignTask = await database.task.create({
+      data: {
+        organizationId: otherOwner.organization.id,
+        projectId: foreignProject.id,
+        title: 'Foreign task',
+      },
+    })
+
+    await request(app).get('/v1/tasks/' + foreignTask.id)
+      .set('Authorization', owner.authorization).expect(404)
+    await request(app).patch('/v1/tasks/' + foreignTask.id)
+      .set('Authorization', owner.authorization)
+      .send({ title: 'Cross-tenant update' }).expect(404)
+  })
+
   it('counts pending invitations toward seats and atomically accepts a new account with its invited role', async () => {
     const owner = await createActor()
     const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
