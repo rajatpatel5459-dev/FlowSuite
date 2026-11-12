@@ -1,0 +1,107 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: flowsuite_perf_${BENCHMARK_RUN_ID:?Set by the benchmark runner}_test
+      POSTGRES_USER: ${BENCHMARK_DB_USER:?Set in .env.performance.local}
+      POSTGRES_PASSWORD: ${BENCHMARK_DB_PASSWORD:?Set in .env.performance.local}
+    volumes:
+      - benchmark_data:/var/lib/postgresql/data
+    labels:
+      org.flowsuite.performance.run_id: ${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - benchmark
+
+  prepare:
+    image: flowsuite-performance:${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+    build:
+      context: ./backend
+      dockerfile: scripts/performance/Dockerfile
+    command: ["node", "--import", "tsx", "scripts/performance/fixtures.ts"]
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://${BENCHMARK_DB_USER:?Set in .env.performance.local}:${BENCHMARK_DB_PASSWORD:?Set in .env.performance.local}@db:5432/flowsuite_perf_${BENCHMARK_RUN_ID:?Set by the benchmark runner}_test
+      BENCHMARK_RUN_ID: ${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+      BENCHMARK_DATABASE: flowsuite_perf_${BENCHMARK_RUN_ID:?Set by the benchmark runner}_test
+      BENCHMARK_DB_USER: ${BENCHMARK_DB_USER:?Set in .env.performance.local}
+      BENCHMARK_DB_VERIFICATION_ID: ${BENCHMARK_DB_VERIFICATION_ID:-}
+      BENCHMARK_EXPECTED_SERVER_ID: ${BENCHMARK_EXPECTED_SERVER_ID:-}
+      BENCHMARK_COMPOSE_PROJECT: ${BENCHMARK_COMPOSE_PROJECT:?Set by the benchmark runner}
+      BENCHMARK_OWNER_EMAIL: ${BENCHMARK_OWNER_EMAIL:?Set in .env.performance.local}
+      BENCHMARK_OWNER_PASSWORD: ${BENCHMARK_OWNER_PASSWORD:?Set in .env.performance.local}
+    depends_on:
+      db:
+        condition: service_healthy
+    labels:
+      org.flowsuite.performance.run_id: ${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+    restart: "no"
+    networks:
+      - benchmark
+
+  api:
+    image: flowsuite-performance:${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+    build:
+      context: ./backend
+      dockerfile: scripts/performance/Dockerfile
+    command: ["node", "dist/server.js"]
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DATABASE_URL: postgresql://${BENCHMARK_DB_USER:?Set in .env.performance.local}:${BENCHMARK_DB_PASSWORD:?Set in .env.performance.local}@db:5432/flowsuite_perf_${BENCHMARK_RUN_ID:?Set by the benchmark runner}_test
+      JWT_SECRET: ${BENCHMARK_JWT_SECRET:?Set in .env.performance.local}
+      CSRF_SECRET: ${BENCHMARK_CSRF_SECRET:?Set in .env.performance.local}
+      WEB_ORIGIN: http://localhost:5173
+      COOKIE_SECURE: "false"
+    depends_on:
+      db:
+        condition: service_healthy
+      prepare:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    labels:
+      org.flowsuite.performance.run_id: ${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+    networks:
+      - benchmark
+
+  benchmark:
+    image: flowsuite-performance:${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+    build:
+      context: ./backend
+      dockerfile: scripts/performance/Dockerfile
+    command: ["node", "--import", "tsx", "scripts/performance/benchmark.ts", "--measure"]
+    environment:
+      BENCHMARK_RUN_ID: ${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+      BENCHMARK_COMPOSE_PROJECT: ${BENCHMARK_COMPOSE_PROJECT:?Set by the benchmark runner}
+      BENCHMARK_API_BASE_URL: http://api:3000
+      BENCHMARK_OWNER_EMAIL: ${BENCHMARK_OWNER_EMAIL:?Set in .env.performance.local}
+      BENCHMARK_OWNER_PASSWORD: ${BENCHMARK_OWNER_PASSWORD:?Set in .env.performance.local}
+    depends_on:
+      api:
+        condition: service_healthy
+    labels:
+      org.flowsuite.performance.run_id: ${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+    networks:
+      - benchmark
+
+volumes:
+  benchmark_data:
+    labels:
+      org.flowsuite.performance.run_id: ${BENCHMARK_RUN_ID:?Set by the benchmark runner}
+
+networks:
+  benchmark:
+    internal: true
