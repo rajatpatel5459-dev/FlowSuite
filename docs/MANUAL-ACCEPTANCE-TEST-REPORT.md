@@ -145,3 +145,58 @@ A successful manual acceptance test does not imply that all PRD requirements are
 
 **Report Status:** Manual acceptance scenarios documented.  
 **Project Status:** Further Phase 2/Phase 3 requirement verification remains necessary.
+
+## 9. Automated Backend API Integration Tests
+
+The backend integration test suite was executed after adding project-role and cross-organization authorization coverage.
+
+### Test Execution Results
+
+| Check | Result | Status |
+|---|---:|---|
+| Backend test files | 8 passed | PASS |
+| Backend tests | 65 passed, 0 failed, 0 skipped | PASS |
+| Statement coverage | 79.97% | PASS |
+| Branch coverage | 70.49% | PASS |
+| Function coverage | 88.35% | PASS |
+| Line coverage | 83.17% | PASS |
+| Backend lint | 0 warnings/errors | PASS |
+| Backend TypeScript build | Passed | PASS |
+| GitHub Actions CI | Successful (confirmed) | PASS |
+
+The configured backend statement coverage threshold is 70%, and the measured result exceeded it.
+
+### Project Authorization Coverage
+
+| ID | Scenario | Expected / Observed Result | Status |
+|---|---|---|---|
+| API-01 | Admin reads a project in their organization | 200 | PASS |
+| API-02 | Admin updates a project in their organization | 200 | PASS |
+| API-03 | Admin archives a project in their organization | 200 | PASS |
+| API-04 | Admin reads, updates or archives a foreign-organization project | 404 | PASS |
+| API-05 | Manager reads a project in their organization | 200 | PASS |
+| API-06 | Manager updates a project in their organization | 200 | PASS |
+| API-07 | Manager archives a project in their organization | 200 | PASS |
+| API-08 | Manager reads, updates or archives a foreign-organization project | 404 | PASS |
+| API-09 | Member attempts to archive a project | 403 | PASS |
+| API-10 | Member visibility for assigned and unassigned projects | Assigned: 200; unassigned: 404 | PASS |
+| API-11 | Member attempts project creation | 403 | PASS |
+| API-12 | Member updates an assigned task within permitted fields | Successful | PASS |
+| API-13 | Member attempts a restricted task-field update | 400 | PASS |
+
+Additional Owner cross-organization read/update checks and project/task authorization scenarios are covered by the existing integration tests and selected manual API checks.
+
+**Scope note:** The application does not expose a project DELETE endpoint. Project archival is the supported operation. These tests do not claim that every possible API endpoint and role combination has been exhaustively tested.
+
+### Verification Reference
+
+- Git commit: `8e94811`
+- Commit message: `test: expand project role and tenant isolation coverage`
+- GitHub Actions: Successful run confirmed after push.
+- Test source: `backend/src/modules/modules.integration.test.ts`
+
+---
+
+**Updated Report Status:** Manual acceptance scenarios and the listed automated backend authorization checks documented.
+
+**Overall Project Status:** Phase 2 final acceptance review is still pending. Phase 3 billing, usage tracking, audit browsing and cloud deployment requirements remain incomplete or unverified.
