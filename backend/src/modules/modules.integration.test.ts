@@ -134,6 +134,81 @@ integration('Phase 2 tenant APIs', () => {
       .send({ name: 'Owner project' }).expect(201)
   })
 
+
+  it('enforces Admin, Manager, and Member project access across organization boundaries', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+
+    const admin = await createMember(owner.organization.id, MembershipRole.ADMIN)
+    const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
+    const member = await createMember(owner.organization.id, MembershipRole.MEMBER)
+
+    const ownProject = await createProject(owner.organization.id)
+    const foreignProject = await createProject(otherOwner.organization.id)
+
+    // Admin: same-organization read, update, and archive.
+    await request(app)
+      .get(`/v1/projects/${ownProject.id}`)
+      .set('Authorization', admin.authorization)
+      .expect(200)
+
+    await request(app)
+      .patch(`/v1/projects/${ownProject.id}`)
+      .set('Authorization', admin.authorization)
+      .send({ name: 'Updated by Admin' })
+      .expect(200)
+
+    await request(app)
+      .post(`/v1/projects/${ownProject.id}/archive`)
+      .set('Authorization', admin.authorization)
+      .expect(200)
+
+    // Manager: same-organization read, update, and archive.
+    const managerProject = await createProject(owner.organization.id)
+
+    await request(app)
+      .get(`/v1/projects/${managerProject.id}`)
+      .set('Authorization', manager.authorization)
+      .expect(200)
+
+    await request(app)
+      .patch(`/v1/projects/${managerProject.id}`)
+      .set('Authorization', manager.authorization)
+      .send({ name: 'Updated by Manager' })
+      .expect(200)
+
+    await request(app)
+      .post(`/v1/projects/${managerProject.id}/archive`)
+      .set('Authorization', manager.authorization)
+      .expect(200)
+
+    // Admin and Manager cannot access another organization's project.
+    for (const actor of [admin, manager]) {
+      await request(app)
+        .get(`/v1/projects/${foreignProject.id}`)
+        .set('Authorization', actor.authorization)
+        .expect(404)
+
+      await request(app)
+        .patch(`/v1/projects/${foreignProject.id}`)
+        .set('Authorization', actor.authorization)
+        .send({ name: 'Cross-tenant update' })
+        .expect(404)
+
+      await request(app)
+        .post(`/v1/projects/${foreignProject.id}/archive`)
+        .set('Authorization', actor.authorization)
+        .expect(404)
+    }
+
+    // Member cannot archive a project, even in their organization.
+    await request(app)
+      .post(`/v1/projects/${managerProject.id}/archive`)
+      .set('Authorization', member.authorization)
+      .expect(403)
+  })
+
+
   it('enforces the project limit, frees capacity on archive, and atomically replaces direct assignments', async () => {
     const owner = await createActor()
     const member = await createMember(owner.organization.id)
