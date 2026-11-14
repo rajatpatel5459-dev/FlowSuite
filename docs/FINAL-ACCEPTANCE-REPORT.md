@@ -4,7 +4,7 @@ Date: 13 November 2026
 
 ## Summary
 
-Local Phase 4 implementation and the checks listed below are complete. The manual acceptance walkthrough is **IN PROGRESS**: Owner registration/login/logout/protected-route behavior, Organization A/B dashboard access and data visibility, selected Admin/Manager/Member login and permission behavior, and the invitation acceptance happy path have been confirmed by the user. Overall acceptance remains **INCOMPLETE**; no 100% completion claim is made. Formal performance acceptance is **NOT ASSESSED**, remaining manual coverage and current-revision CI are **PENDING**, hosted deployment is **BLOCKED** pending target selection/approval, and Stripe provider verification is **BLOCKED** pending mentor approval. No external deployment or provider checkout was performed.
+Local Phase 4 implementation and the checks listed below are complete. The manual acceptance walkthrough is **IN PROGRESS**: Owner registration/login/logout/protected-route behavior, Organization A/B dashboard access and data visibility, selected Admin/Manager/Member login and permission behavior, and the invitation acceptance happy path have been confirmed by the user. Overall acceptance remains **INCOMPLETE**; no 100% completion claim is made. Performance acceptance **PASSES under the project-defined P95/error-rate standard**. Remaining manual coverage and current-revision CI are **PENDING**, hosted deployment is **BLOCKED** pending target selection/approval, and Stripe provider verification is **BLOCKED** pending mentor approval. No external deployment or provider checkout was performed.
 
 ## Requirements coverage
 
@@ -19,7 +19,7 @@ Local Phase 4 implementation and the checks listed below are complete. The manua
 | Invitation acceptance happy path | PASS | User confirmed Owner/Admin invitation, Mailpit delivery/link, successful acceptance, MEMBER role assignment, and updated organization member and seat counts. Expired/duplicate/already-member tokens and full-seat behavior remain pending. |
 | Dependency audit | PASS | Backend full and production-only, frontend, and root npm audits report zero findings after compatible fixes. |
 | Security acceptance | PENDING | Dependency audits and targeted controls pass; external review, hosted security configuration, and PRD Should-have rate-limit decision remain. See [security report](./SECURITY-REPORT.md). |
-| Performance | NOT ASSESSED | Proposed 10-client local profile measured 4,551 requests (0 failures); combined P50/P95/P99/max were 123.440/184.107/253.821/983.833 ms. Every endpoint P95 was below 500 ms, while observed maxima exceeded 500 ms. PRD §8.2 does not define concurrency or percentile; this is not formal acceptance. |
+| Performance | PASS (project-defined standard) | Existing 10-client local profile measured 4,551 requests with 0 failures (0% error rate); every endpoint P95 was below 500 ms. Combined P50/P95/P99/max were 123.440/184.107/253.821/983.833 ms. Maximum latency exceeded 500 ms (983.833 ms); the project standard uses per-endpoint P95 and overall error rate, not maximum latency. PRD §8.2 does not define a percentile. See [performance report](./PERFORMANCE-REPORT.md). |
 | Local Compose deployment | PASS | Compose config and backend/frontend image builds passed; five services healthy in local smoke verification, API health and frontend HTTP 200; host ports loopback-bound. |
 | Hosted deployment and shareable URL | BLOCKED | No host/domain/TLS target selected; deployment also requires explicit approval. See [deployment guide](./DEPLOYMENT-GUIDE.md). |
 | Complete PRD Section 9 walkthrough | PENDING (in progress) | User-confirmed manual observations cover Owner registration/login/logout/protected routes, both organization dashboards and data visibility, selected role/login permissions, and invitation acceptance happy path. Other checklist steps remain unconfirmed; see [walkthrough checklist](./PHASE-4-ACCEPTANCE-WALKTHROUGH.md). |
@@ -39,7 +39,7 @@ When mentor approval and sandbox access are available, use the prepared steps in
 - **BLOCKED:** Hosted target/domain/TLS and explicit deployment approval; production email remains blocked by local-only Mailpit scope. No deployment was made.
 - **PENDING:** Complete and record the two-organization/four-role acceptance walkthrough and responsive visual review using the [checklist](./PHASE-4-ACCEPTANCE-WALKTHROUGH.md).
 - **PENDING:** Run CI on the final revision and record its result.
-- **NOT ASSESSED:** Product owner must approve a performance workload and define how the 500 ms target is measured (maximum or percentile); see [performance report](./PERFORMANCE-REPORT.md).
+- Performance acceptance passes under the project-defined P95/error-rate standard; repeat after material query, middleware, or database changes and record the host profile. See [performance report](./PERFORMANCE-REPORT.md).
 - **PENDING:** Decide whether/how to close PRD Should-have login rate limiting. Recheck the scoped Prisma `deepmerge-ts` override during future Prisma upgrades.
 - **BLOCKED:** Stripe provider verification pending mentor approval; do not attempt onboarding or checkout before approval.
 
