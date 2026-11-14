@@ -1653,3 +1653,588 @@
     justify-content: flex-start;
   }
 }
+
+.billing-page {
+  min-width: 0;
+}
+
+.billing-refresh {
+  flex: 0 0 auto;
+}
+
+.billing-loading,
+.billing-empty {
+  color: #78857c;
+  font-size: 0.82rem;
+}
+
+.billing-current-plan,
+.billing-usage-panel,
+.billing-invoices {
+  padding: 1.3rem;
+}
+
+.billing-current-plan .panel-heading {
+  align-items: center;
+}
+
+.billing-current-plan .panel-heading .eyebrow {
+  margin-bottom: 0.4rem;
+}
+
+.billing-current-plan .panel-heading h2 {
+  font-size: 1.25rem;
+}
+
+.billing-status-active,
+.billing-status-trialing {
+  background: #eaf7ef;
+  color: #17653b;
+}
+
+.billing-status-past_due,
+.billing-status-cancelled {
+  background: #fff3df;
+  color: #895b13;
+}
+
+.billing-status-expired {
+  background: #fff1ef;
+  color: #a53426;
+}
+
+.billing-status-message {
+  margin: 1rem 0 0;
+  padding: 0.8rem 0.9rem;
+  border-radius: 0.6rem;
+  background: #fff8e9;
+  color: #72521e;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.billing-current-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+}
+
+.billing-cancel-button {
+  color: #a53426;
+}
+
+.billing-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.8rem;
+  margin-top: 1.1rem;
+}
+
+.billing-usage-card {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid #e8eee9;
+  border-radius: 0.75rem;
+  background: #fbfdfb;
+}
+
+.billing-limit-reached {
+  border-color: #efc8c0;
+  background: #fffaf9;
+}
+
+.billing-usage-heading {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.billing-usage-heading h3 {
+  margin: 0;
+  color: #627067;
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.billing-usage-heading strong {
+  color: #25372c;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.billing-progress {
+  height: 0.45rem;
+  overflow: hidden;
+  margin-top: 0.9rem;
+  border-radius: 1rem;
+  background: #e8eee9;
+}
+
+.billing-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #25804a;
+}
+
+.billing-limit-reached .billing-progress span {
+  background: #b94a3b;
+}
+
+.billing-limit-message {
+  margin: 0.7rem 0 0;
+  color: #a53426;
+  font-size: 0.72rem;
+  line-height: 1.45;
+}
+
+.billing-section-heading {
+  margin-bottom: 0.85rem;
+}
+
+.billing-section-heading h2 {
+  margin: 0;
+  color: #26372c;
+  font-size: 1.1rem;
+}
+
+.billing-section-heading > div > p:last-child {
+  margin: 0.4rem 0 0;
+  color: #849087;
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.billing-section-heading .eyebrow {
+  margin-bottom: 0.35rem;
+}
+
+.billing-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 0.9rem;
+}
+
+.billing-plan-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 1.15rem;
+}
+
+.billing-plan-current {
+  border-color: #93c59d;
+  box-shadow: 0 0 0 1px #93c59d;
+}
+
+.billing-plan-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.billing-plan-heading h3 {
+  margin: 0;
+  color: #26372c;
+  font-size: 0.95rem;
+}
+
+.billing-plan-heading p {
+  margin: 0.7rem 0 0;
+  color: #1c3e2a;
+  font-size: 1.35rem;
+  font-weight: 720;
+  letter-spacing: -0.035em;
+}
+
+.billing-plan-heading p span {
+  color: #849087;
+  font-size: 0.7rem;
+  font-weight: 450;
+  letter-spacing: 0;
+}
+
+.billing-feature-list {
+  display: grid;
+  flex: 1;
+  gap: 0.65rem;
+  margin: 1.1rem 0;
+  padding: 0;
+  color: #5e6d62;
+  font-size: 0.76rem;
+  list-style: none;
+}
+
+.billing-feature-list li {
+  padding-left: 1.2rem;
+  position: relative;
+}
+
+.billing-feature-list li::before {
+  position: absolute;
+  left: 0;
+  color: #25804a;
+  content: "✓";
+}
+
+.billing-plan-card .primary-button,
+.billing-plan-card .secondary-button {
+  width: 100%;
+  min-height: 2.7rem;
+  font-size: 0.76rem;
+}
+
+.billing-invoice-list {
+  display: grid;
+  margin-top: 0.75rem;
+}
+
+.billing-invoice-row {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1fr) auto auto;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.85rem 0;
+  border-top: 1px solid #eef2ee;
+}
+
+.billing-invoice-row > div:first-child {
+  display: grid;
+  min-width: 0;
+  gap: 0.25rem;
+}
+
+.billing-invoice-row > div:first-child strong,
+.billing-invoice-row > strong {
+  overflow-wrap: anywhere;
+  color: #34443a;
+  font-size: 0.76rem;
+}
+
+.billing-invoice-row > div:first-child span {
+  color: #839087;
+  font-size: 0.69rem;
+}
+
+.billing-invoice-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+}
+
+.billing-invoice-links a {
+  color: #16834b;
+  font-size: 0.72rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.billing-invoice-links a:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 900px) {
+  .billing-plan-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 700px) {
+  .billing-page > .page-heading {
+    align-items: flex-start;
+  }
+
+  .billing-current-plan,
+  .billing-usage-panel,
+  .billing-invoices {
+    padding: 1rem;
+  }
+
+  .billing-usage-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .billing-current-plan .panel-heading {
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 520px) {
+  .billing-plan-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .billing-invoice-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.65rem;
+  }
+
+  .billing-invoice-links {
+    grid-column: 1 / -1;
+  }
+
+  .billing-current-plan .panel-heading {
+    flex-direction: column;
+  }
+
+  .billing-refresh {
+    width: 100%;
+  }
+}
+
+.audit-filters {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 0.9rem;
+  padding: 1.1rem;
+}
+
+.audit-filters label {
+  display: grid;
+  gap: 0.4rem;
+  color: #66746a;
+  font-size: 0.73rem;
+  font-weight: 650;
+}
+
+.audit-filters input,
+.audit-filters select {
+  min-width: 0;
+  min-height: 2.6rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #dce5dd;
+  border-radius: 0.55rem;
+  background: #fff;
+  color: #26372c;
+  font: inherit;
+  font-size: 0.78rem;
+}
+
+.audit-event-list {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.audit-event {
+  min-width: 0;
+  padding: 1rem 1.1rem;
+}
+
+.audit-event-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.audit-event-heading h2,
+.audit-empty h2 {
+  margin: 0;
+  color: #26372c;
+  font-size: 0.9rem;
+  text-transform: capitalize;
+}
+
+.audit-event-heading p,
+.audit-target,
+.audit-empty p {
+  margin: 0.35rem 0 0;
+  color: #77847b;
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+
+.audit-event-heading time {
+  flex: 0 0 auto;
+  color: #77847b;
+  font-size: 0.7rem;
+}
+
+.audit-event details {
+  margin-top: 0.8rem;
+  color: #45544a;
+  font-size: 0.72rem;
+}
+
+.audit-event details summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.audit-event pre {
+  max-width: 100%;
+  overflow: auto;
+  padding: 0.7rem;
+  border-radius: 0.45rem;
+  background: #f5f8f5;
+  font-size: 0.68rem;
+}
+
+.audit-empty {
+  padding: 1.2rem;
+}
+
+.audit-pagination,
+.audit-pagination > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.audit-pagination {
+  color: #758279;
+  font-size: 0.73rem;
+}
+
+.audit-pagination > div {
+  justify-content: flex-end;
+}
+
+.list-pagination,
+.list-pagination > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.list-pagination {
+  color: #758279;
+  font-size: 0.73rem;
+}
+
+.list-pagination > div {
+  justify-content: flex-end;
+}
+
+.pagination-controls {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  justify-self: center;
+  gap: 0.85rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #e1e9e3;
+  border-radius: 0.75rem;
+  background: #f8faf8;
+  color: #758279;
+  font-size: 0.74rem;
+}
+
+.pagination-controls-range {
+  padding: 0 0.15rem;
+  color: #59685e;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pagination-controls-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  white-space: nowrap;
+}
+
+.pagination-controls-size select {
+  min-width: 3.4rem;
+  height: 2.1rem;
+  padding: 0.25rem 0.45rem;
+  border: 1px solid #dfe8e1;
+  border-radius: 0.5rem;
+  background: #fff;
+  color: #3c5745;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.pagination-controls-size select:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.pagination-controls-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.pagination-controls .secondary-button {
+  min-height: 2.1rem;
+  padding: 0.4rem 0.65rem;
+  border-radius: 0.5rem;
+  font-size: 0.72rem;
+}
+
+.pagination-controls-current {
+  min-width: 5.7rem;
+  color: #59685e;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 700px) {
+  .pagination-controls {
+    display: grid;
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.55rem 0.75rem;
+    padding: 0.65rem;
+  }
+
+  .pagination-controls-range {
+    grid-column: 1 / -1;
+  }
+
+  .pagination-controls-actions {
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 700px) {
+  .audit-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 0.9rem;
+  }
+
+  .audit-event-heading {
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .audit-filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .audit-pagination,
+  .list-pagination {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .audit-pagination > div,
+  .list-pagination > div {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+@media (max-width: 380px) {
+  .pagination-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pagination-controls-range {
+    grid-column: 1;
+  }
+
+  .pagination-controls-actions {
+    justify-content: space-between;
+  }
+}

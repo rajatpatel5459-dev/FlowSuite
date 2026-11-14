@@ -19,6 +19,9 @@ import {
 const REQUESTS_PER_ENDPOINT = 100
 const TOTAL_ENDPOINTS = 7
 const TOTAL_ATTEMPTS = REQUESTS_PER_ENDPOINT * TOTAL_ENDPOINTS
+const CONCURRENT_CLIENTS = 10
+const CONCURRENT_WARMUP_MS = 10_000
+const CONCURRENT_MEASUREMENT_MS = 60_000
 const DATABASE_USER = 'flowsuite_benchmark'
 const RUN_ID_PATTERN = /^[a-f0-9]{32}$/
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
@@ -45,9 +48,12 @@ let diagnosticSecrets: string[] = []
 interface MeasurementResult {
   startedAt: string
   finishedAt: string
-  attemptsPerEndpoint: number
+  attemptsPerEndpoint: number | null
   totalAttempts: number
-  sequential: true
+  sequential: boolean
+  concurrency: number
+  warmupDurationSeconds: number
+  measurementWindowSeconds: number
   retries: 0
   timing: string
   percentileMethod: string
@@ -55,7 +61,7 @@ interface MeasurementResult {
 }
 
 export interface PersistedReport extends MeasurementResult {
-  schemaVersion: 1
+  schemaVersion: 2
   runId: string
   composeProject: string
   database: {
@@ -336,7 +342,8 @@ function markdownReport(report: PersistedReport): string {
     `- Database: \`${report.database.name}\` (container labels and run-specific volume verified)`,
     `- Started: ${report.startedAt}`,
     `- Finished: ${report.finishedAt}`,
-    `- Requests: ${report.totalAttempts} sequential GET attempts (${report.attemptsPerEndpoint} per endpoint), no retries`,
+    `- Requests: ${report.totalAttempts} ${report.sequential ? 'sequential' : 'concurrent'} GET attempts${report.attemptsPerEndpoint ? ` (${report.attemptsPerEndpoint} per endpoint)` : ''}, no retries`,
+    `- Load profile: ${report.concurrency} concurrent clients; ${report.warmupDurationSeconds}s warm-up; ${report.measurementWindowSeconds}s measurement window`,
     `- Timing: ${report.timing}`,
     `- Percentiles: ${report.percentileMethod}`,
     '',
@@ -363,7 +370,7 @@ function markdownReport(report: PersistedReport): string {
     '',
     `- PRD local target: common list/dashboard queries under ${report.prdTarget.latencyMs} ms.`,
     `- Status: **${report.prdTarget.status}**. ${report.prdTarget.reason}`,
-    '- These measurements describe this sequential local run only; they are not a general performance or acceptance claim.',
+    `- These measurements describe this ${report.sequential ? 'sequential' : 'concurrent'} local run only; they are not a general performance or acceptance claim.`,
     '',
     'Raw per-request measurements are in the matching JSON file.',
     '',
@@ -382,6 +389,21 @@ export function serializeReportContents(
   return { json, markdown }
 }
 
+function isCompleteMeasurement(measurement: MeasurementResult): boolean {
+  const attempts = measurement.endpoints.reduce((sum, endpoint) => sum + endpoint.attempts, 0)
+  return measurement.endpoints.length === TOTAL_ENDPOINTS
+    && measurement.endpoints.every((endpoint) => endpoint.attempts > 0)
+    && attempts === measurement.totalAttempts
+    && (measurement.sequential
+      ? measurement.attemptsPerEndpoint === REQUESTS_PER_ENDPOINT
+        && measurement.totalAttempts === TOTAL_ATTEMPTS
+        && measurement.endpoints.every((endpoint) => endpoint.attempts === REQUESTS_PER_ENDPOINT)
+      : measurement.attemptsPerEndpoint === null
+        && measurement.concurrency > 1
+        && measurement.warmupDurationSeconds > 0
+        && measurement.measurementWindowSeconds > 0)
+}
+
 function persistReport(
   measurement: MeasurementResult,
   runId: string,
@@ -390,17 +412,12 @@ function persistReport(
   serverIdentity: string,
   secrets: string[],
 ): { jsonPath: string; markdownPath: string } {
-  if (
-    measurement.attemptsPerEndpoint !== REQUESTS_PER_ENDPOINT
-    || measurement.totalAttempts !== TOTAL_ATTEMPTS
-    || measurement.endpoints.length !== TOTAL_ENDPOINTS
-    || measurement.endpoints.some((endpoint) => endpoint.attempts !== REQUESTS_PER_ENDPOINT)
-  ) {
+  if (!isCompleteMeasurement(measurement)) {
     throw new Error('Refusing to save an incomplete benchmark run')
   }
 
   const report: PersistedReport = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     ...measurement,
     runId,
     composeProject: project,
@@ -413,7 +430,7 @@ function persistReport(
     prdTarget: {
       latencyMs: 500,
       status: 'NOT_ASSESSED',
-      reason: 'The PRD does not specify the load profile or percentile required for acceptance.',
+      reason: 'The PRD specifies a 500 ms response target but not a workload or acceptance percentile; this profile is proposed and not PRD-approved.',
     },
   }
 
@@ -435,13 +452,7 @@ function persistReport(
 function validateMeasurementResult(value: unknown): MeasurementResult {
   if (!value || typeof value !== 'object') throw new Error('Benchmark runner returned invalid results')
   const result = value as MeasurementResult
-  if (
-    !Array.isArray(result.endpoints)
-    || result.endpoints.length !== TOTAL_ENDPOINTS
-    || result.totalAttempts !== TOTAL_ATTEMPTS
-    || result.attemptsPerEndpoint !== REQUESTS_PER_ENDPOINT
-    || result.endpoints.some((endpoint) => endpoint.attempts !== REQUESTS_PER_ENDPOINT)
-  ) {
+  if (!Array.isArray(result.endpoints) || !isCompleteMeasurement(result)) {
     throw new Error('Benchmark runner returned an incomplete measurement set')
   }
   return result
@@ -506,34 +517,100 @@ export async function measureEndpoint(
 ): Promise<EndpointSummary> {
   const requests: RequestSample[] = []
   for (let attempt = 1; attempt <= REQUESTS_PER_ENDPOINT; attempt += 1) {
-    const started = performance.now()
-    let response: Response | undefined
-    let responseBodyBytes = 0
-    let failureCode: RequestSample['failureCode']
-    try {
-      response = await fetcher(`${baseUrl}${path}`, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(30_000),
-      })
-      responseBodyBytes = (await response.arrayBuffer()).byteLength
-      if (!response.ok) failureCode = 'HTTP_STATUS'
-    } catch {
-      failureCode = response ? 'RESPONSE_READ_ERROR' : 'NETWORK_ERROR'
-    }
-
-    requests.push({
-      attempt,
-      statusCode: response?.status ?? null,
-      latencyMs: Math.max(0, performance.now() - started),
-      responseBodyBytes,
-      ...(failureCode ? { failureCode } : {}),
-    })
+    requests.push(await requestSample(baseUrl, token, path, attempt, fetcher))
   }
   return summarizeEndpoint(path, requests)
 }
 
-export async function runMeasurements(): Promise<MeasurementResult> {
+async function requestSample(
+  baseUrl: string,
+  token: string,
+  path: string,
+  attempt: number,
+  fetcher: typeof fetch,
+): Promise<RequestSample> {
+  const started = performance.now()
+  let response: Response | undefined
+  let responseBodyBytes = 0
+  let failureCode: RequestSample['failureCode']
+  try {
+    response = await fetcher(`${baseUrl}${path}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(30_000),
+    })
+    responseBodyBytes = (await response.arrayBuffer()).byteLength
+    if (!response.ok) failureCode = 'HTTP_STATUS'
+  } catch {
+    failureCode = response ? 'RESPONSE_READ_ERROR' : 'NETWORK_ERROR'
+  }
+  return {
+    attempt,
+    statusCode: response?.status ?? null,
+    latencyMs: Math.max(0, performance.now() - started),
+    responseBodyBytes,
+    ...(failureCode ? { failureCode } : {}),
+  }
+}
+
+export async function measureConcurrentEndpoints(
+  baseUrl: string,
+  token: string,
+  paths: string[],
+  options: { concurrency: number; warmupMs: number; durationMs: number },
+  fetcher: typeof fetch = fetch,
+): Promise<EndpointSummary[]> {
+  const { concurrency, warmupMs, durationMs } = options
+  if (
+    paths.length !== TOTAL_ENDPOINTS
+    || paths.some((path) => !path.startsWith('/v1/'))
+    || !Number.isInteger(concurrency)
+    || concurrency < 2
+    || concurrency > 25
+    || !Number.isFinite(warmupMs)
+    || warmupMs < 0
+    || !Number.isFinite(durationMs)
+    || durationMs < 1000
+  ) {
+    throw new Error('Concurrent benchmark profile is invalid')
+  }
+
+  let warmupCursor = 0
+  const warmupDeadline = performance.now() + warmupMs
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (performance.now() < warmupDeadline) {
+      const path = paths[warmupCursor % paths.length]
+      warmupCursor += 1
+      await requestSample(baseUrl, token, path, warmupCursor, fetcher)
+    }
+  }))
+
+  const attempts = Array.from({ length: paths.length }, () => 0)
+  const samples = paths.map(() => [] as RequestSample[])
+  let measuredCursor = 0
+  const measurementDeadline = performance.now() + durationMs
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (performance.now() < measurementDeadline) {
+      const endpointIndex = measuredCursor % paths.length
+      measuredCursor += 1
+      attempts[endpointIndex] += 1
+      samples[endpointIndex].push(await requestSample(
+        baseUrl,
+        token,
+        paths[endpointIndex],
+        attempts[endpointIndex],
+        fetcher,
+      ))
+    }
+  }))
+
+  if (samples.some((requests) => requests.length === 0)) {
+    throw new Error('Concurrent benchmark did not reach every endpoint')
+  }
+  return paths.map((path, index) => summarizeEndpoint(path, samples[index]))
+}
+
+export async function runMeasurements(concurrent = false): Promise<MeasurementResult> {
   const { runId, apiBaseUrl, ownerEmail, ownerPassword } = validateBenchmarkApiConfiguration()
   diagnosticSecrets = [ownerPassword]
   const token = await authenticate(apiBaseUrl, ownerEmail, ownerPassword)
@@ -542,20 +619,27 @@ export async function runMeasurements(): Promise<MeasurementResult> {
   const requests = createBenchmarkRequests(apiBaseUrl, projectId)
 
   const startedAt = new Date().toISOString()
-  const endpoints: EndpointSummary[] = []
-  for (const request of requests) {
-    endpoints.push(await measureEndpoint(apiBaseUrl, token, request.path))
-  }
+  const endpoints = concurrent
+    ? await measureConcurrentEndpoints(
+      apiBaseUrl,
+      token,
+      requests.map((request) => request.path),
+      { concurrency: CONCURRENT_CLIENTS, warmupMs: CONCURRENT_WARMUP_MS, durationMs: CONCURRENT_MEASUREMENT_MS },
+    )
+    : await Promise.all(requests.map((request) => measureEndpoint(apiBaseUrl, token, request.path)))
   const finishedAt = new Date().toISOString()
   const totalAttempts = endpoints.reduce((sum, endpoint) => sum + endpoint.attempts, 0)
-  if (totalAttempts !== TOTAL_ATTEMPTS) throw new Error('Benchmark did not complete exactly 700 measured attempts')
+  if (!concurrent && totalAttempts !== TOTAL_ATTEMPTS) throw new Error('Benchmark did not complete exactly 700 measured attempts')
 
   const result: MeasurementResult = {
     startedAt,
     finishedAt,
-    attemptsPerEndpoint: REQUESTS_PER_ENDPOINT,
+    attemptsPerEndpoint: concurrent ? null : REQUESTS_PER_ENDPOINT,
     totalAttempts,
-    sequential: true,
+    sequential: !concurrent,
+    concurrency: concurrent ? CONCURRENT_CLIENTS : 1,
+    warmupDurationSeconds: concurrent ? CONCURRENT_WARMUP_MS / 1000 : 0,
+    measurementWindowSeconds: concurrent ? CONCURRENT_MEASUREMENT_MS / 1000 : 0,
     retries: 0,
     timing: 'Monotonic elapsed time from fetch start through complete response-body read; full HTTP round trip.',
     percentileMethod: 'Nearest-rank: sorted sample at ceil(p * n), 1-indexed.',
@@ -566,7 +650,7 @@ export async function runMeasurements(): Promise<MeasurementResult> {
 }
 
 function runInsideCompose(): void {
-  runMeasurements()
+  runMeasurements(process.env.BENCHMARK_CONCURRENT_PROFILE === 'true')
     .then((result) => {
       const output = `${JSON.stringify(result)}\n`
       assertNoConfiguredSecrets(output, diagnosticSecrets)
@@ -592,6 +676,7 @@ function runOrchestrator(): void {
     BENCHMARK_RUN_ID: runId,
     BENCHMARK_DATABASE: databaseName,
     BENCHMARK_COMPOSE_PROJECT: project,
+    BENCHMARK_CONCURRENT_PROFILE: process.argv.includes('--concurrent') ? 'true' : 'false',
   }
   delete composeEnvironment.DATABASE_URL
   delete composeEnvironment.TEST_DATABASE_URL
@@ -703,7 +788,7 @@ function runOrchestrator(): void {
       identity.serverIdentity,
       secrets,
     )
-    logSafe(`Benchmark complete (${TOTAL_ATTEMPTS} attempts).`, secrets)
+    logSafe(`Benchmark complete (${measurement.totalAttempts} attempts; concurrency ${measurement.concurrency}).`, secrets)
     logSafe(`Raw JSON: ${relative(ROOT, files.jsonPath)}`, secrets)
     logSafe(`Markdown: ${relative(ROOT, files.markdownPath)}`, secrets)
     logSafe(`Compose project: ${project}; database volume retained: ${volumeName}`, secrets)

@@ -7,14 +7,15 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly details?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'ApiError'
   }
 }
 
-export function fail(status: number, code: string, message: string): never {
-  throw new ApiError(status, code, message)
+export function fail(status: number, code: string, message: string, details?: Record<string, unknown>): never {
+  throw new ApiError(status, code, message, details)
 }
 
 export function context(response: Response): WorkspaceContext {
@@ -87,6 +88,7 @@ export function pagination(request: Request): { page: number; pageSize: number; 
   const page = parsePositiveInteger(request.query.page, 1, 'page')
   const pageSize = parsePositiveInteger(request.query.pageSize, 20, 'pageSize')
   if (pageSize > 100) fail(400, 'INVALID_INPUT', 'pageSize must not exceed 100')
+  if (page > 10_000) fail(400, 'INVALID_INPUT', 'page must not exceed 10000')
   return { page, pageSize, skip: (page - 1) * pageSize }
 }
 

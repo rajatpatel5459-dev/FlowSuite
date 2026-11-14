@@ -65,6 +65,7 @@ describe('shared API validation helpers', () => {
       .toEqual({ page: 3, pageSize: 10, skip: 20 })
     for (const query of [
       { page: '0' },
+      { page: '10001' },
       { pageSize: '1.5' },
       { page: '9007199254740992' },
       { pageSize: '101' },

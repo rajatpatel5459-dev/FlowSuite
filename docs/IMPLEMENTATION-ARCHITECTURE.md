@@ -42,18 +42,18 @@ Two limit paths are currently enforced:
 - **Seats:** invitation creation and acceptance count active memberships plus pending, unexpired invitations against the subscription’s plan seat limit. PostgreSQL organization-scoped advisory locks serialize those operations and acceptance converts the reservation into membership.
 - **Projects:** project creation and reactivation count active projects against the plan limit. A null project limit means unlimited. Capacity checks run under the organization lock.
 
-The `UsageCounter` model and plan API-request fields exist, but no runtime code was found that records or enforces monthly API request usage. There is no implemented usage dashboard or upgrade flow. Stripe identifiers in the Subscription schema are dormant fields: no Stripe SDK, billing routes, checkout, or webhook integration is implemented. Subscription status is not used by the described capacity checks to gate access. Billing, API usage accounting, and related dashboards remain planned/incomplete.
+Plans store prices, capacity, and feature flags as configuration. Named entitlements resolve from `Plan.features`; the advanced analytics endpoint enforces `ADVANCED_ANALYTICS` server-side. Seat and project capacity checks use the effective subscription plan and organization-scoped transactions. API requests use UTC calendar-month counters serialized with an organization advisory lock; health, auth, Stripe webhook, and rejected over-limit requests are excluded. Stripe test-mode checkout and signed webhooks update subscriptions transactionally and idempotently. Plan changes take effect only after Stripe confirmation; the billing UI reads real plan, subscription, usage, and invoice APIs. Payment failures enter `PAST_DUE` with a seven-day grace policy adopted during Phase 4 (the duration is not prescribed by the PRD). Cancellation preserves paid access through the period end, then returns effective limits to Free.
 
 ## Data, migrations, and security boundaries
 
 Prisma models include Organization, User, Membership, Invitation, Project, ProjectAssignment, Task, Customer, Plan, Subscription, UsageCounter, AuditLog, RefreshSession, and PasswordResetToken. PostgreSQL enums capture membership, invitation, project, task, subscription, billing-cycle, and usage-metric states. Apply schema changes through the checked-in Prisma migration history using `npm run db:migrate:dev` for development or `npm run db:migrate:deploy` for deployment/CI; seed plan records with `npm run db:seed`.
 
-Routes use shared validation for object bodies, allowed fields, text, email, UUID, enum, dates, and pagination. The API error handler returns structured errors and sanitizes sensitive values in development logs. Sensitive actions such as organization, membership, invitation, project, task, and customer changes write audit records within their database transactions. A database trigger rejects audit-log update, delete, and truncate operations; the dashboard reads a role-scoped recent-activity subset. There is no separate audit-log browsing API.
+Routes use shared validation for object bodies, allowed fields, text, email, UUID, enum, dates, and pagination. The API error handler returns structured errors and sanitizes sensitive values in development logs. Sensitive actions such as organization, membership, invitation, project, task, customer, and subscription changes write audit records within their database transactions. A database trigger rejects audit-log update, delete, and truncate operations. The dashboard reads a role-scoped recent-activity subset; the Owner/Admin audit API and screen support paginated action, target, actor, and date filtering, always scoped to the authenticated organization.
 
 ## Explicit implementation gaps
 
 - Redis is infrastructure-only; application integration is absent.
-- Monthly API request counting/enforcement, usage UI, billing APIs, and Stripe integration are absent.
+- Billing lifecycle behavior and webhooks require Phase 4 integration/security acceptance with Stripe test-mode configuration.
 - External production email delivery is absent; the mailer is restricted to local Mailpit/localhost.
 - Login rate limiting is not implemented.
-- Audit browsing/filtering, customer-project links, task deletion, and invitation resend/revoke are not implemented.
+- Customer-project links, task deletion, and invitation resend/revoke are not implemented.

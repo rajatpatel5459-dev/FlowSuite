@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { User } from '../types/auth'
 import CustomersPage from '../features/customers/CustomersPage'
+import BillingPage from '../features/billing/BillingPage'
 import DashboardPage from '../features/dashboard/DashboardPage'
 import ProjectsPage from '../features/projects/ProjectsPage'
 import SettingsPage from '../features/settings/SettingsPage'
 import TasksPage from '../features/tasks/TasksPage'
 import TeamPage from '../features/team/TeamPage'
+import AuditLogPage from '../features/audit/AuditLogPage'
 
 interface WorkspaceProps {
   user: User
@@ -19,6 +21,8 @@ const navigation = [
   { path: '/tasks', label: 'Tasks', icon: '✓' },
   { path: '/customers', label: 'Customers', icon: '◎' },
   { path: '/team', label: 'Team & invitations', icon: '♧' },
+  { path: '/billing', label: 'Billing & usage', icon: '$' },
+  { path: '/audit-logs', label: 'Audit log', icon: '≡', roles: ['OWNER', 'ADMIN'] },
   { path: '/settings', label: 'Settings', icon: '⚙' },
 ]
 
@@ -65,6 +69,10 @@ export default function Workspace({ user, accessToken, onSignOut }: WorkspacePro
         ? <CustomersPage accessToken={accessToken} role={workspaceUser.organization.role} />
         : path === '/team'
           ? <TeamPage user={workspaceUser} accessToken={accessToken} />
+          : path === '/billing'
+            ? <BillingPage accessToken={accessToken} role={workspaceUser.organization.role} />
+          : path === '/audit-logs'
+            ? <AuditLogPage accessToken={accessToken} />
           : path === '/settings'
             ? <SettingsPage
               user={workspaceUser}
@@ -81,7 +89,7 @@ export default function Workspace({ user, accessToken, onSignOut }: WorkspacePro
         </a>
         <p className="sidebar-label">Workspace</p>
         <nav className="workspace-nav" aria-label="Main navigation">
-          {navigation.map((item) => (
+          {navigation.filter((item) => !('roles' in item) || item.roles?.includes(workspaceUser.organization.role)).map((item) => (
             <button
               aria-current={path === item.path ? 'page' : undefined}
               className={`nav-item${path === item.path ? ' nav-item-active' : ''}`}
@@ -98,7 +106,7 @@ export default function Workspace({ user, accessToken, onSignOut }: WorkspacePro
             <span className="context-mark">{workspaceUser.organization.name.trim().charAt(0).toUpperCase()}</span>
             <div><strong>{workspaceUser.organization.name}</strong><span>{workspaceUser.organization.role.toLowerCase()} workspace</span></div>
           </div>
-          <p>Billing and analytics are planned for Phase 3.</p>
+          <p>Plans and usage for {workspaceUser.organization.name}</p>
         </div>
       </aside>
       <div className="workspace-main">

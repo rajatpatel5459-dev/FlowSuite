@@ -89,6 +89,7 @@ services:
       BENCHMARK_API_BASE_URL: http://api:3000
       BENCHMARK_OWNER_EMAIL: ${BENCHMARK_OWNER_EMAIL:?Set in .env.performance.local}
       BENCHMARK_OWNER_PASSWORD: ${BENCHMARK_OWNER_PASSWORD:?Set in .env.performance.local}
+      BENCHMARK_CONCURRENT_PROFILE: ${BENCHMARK_CONCURRENT_PROFILE:-false}
     depends_on:
       api:
         condition: service_healthy

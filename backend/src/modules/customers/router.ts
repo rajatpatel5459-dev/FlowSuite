@@ -24,11 +24,19 @@ export function createCustomersRouter(database: PrismaClient = prisma): Router {
   router.get('/', async (request, response) => {
     const actor = context(response)
     const { page, pageSize, skip } = pagination(request)
-    const query = typeof request.query.q === 'string' ? request.query.q.trim() : ''
+    const rawQuery = request.query.q
+    if (rawQuery !== undefined && (typeof rawQuery !== 'string' || rawQuery.trim().length > 200)) {
+      fail(400, 'INVALID_INPUT', 'q must be a string of at most 200 characters')
+    }
+    const query = typeof rawQuery === 'string' ? rawQuery.trim() : ''
     const where: Prisma.CustomerWhereInput = {
       organizationId: actor.organizationId,
       archivedAt: request.query.includeArchived === 'true' ? undefined : null,
-      ...(query ? { OR: [{ name: { contains: query, mode: 'insensitive' } }, { email: { contains: query, mode: 'insensitive' } }] } : {}),
+      ...(query ? { OR: [
+        { name: { contains: query, mode: Prisma.QueryMode.insensitive } },
+        { email: { contains: query, mode: Prisma.QueryMode.insensitive } },
+        { phone: { contains: query, mode: Prisma.QueryMode.insensitive } },
+      ] } : {}),
     }
     if (request.query.includeArchived !== undefined && !['true', 'false'].includes(String(request.query.includeArchived))) {
       fail(400, 'INVALID_INPUT', 'includeArchived must be true or false')

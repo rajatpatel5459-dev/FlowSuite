@@ -156,6 +156,7 @@ async function assertApplicationIsEmpty(database: PrismaClient): Promise<void> {
     auditLogs,
     refreshSessions,
     passwordResetTokens,
+    stripeWebhookEvents,
   ] = await Promise.all([
     database.organization.count(),
     database.user.count(),
@@ -171,6 +172,7 @@ async function assertApplicationIsEmpty(database: PrismaClient): Promise<void> {
     database.auditLog.count(),
     database.refreshSession.count(),
     database.passwordResetToken.count(),
+    database.stripeWebhookEvent.count(),
   ])
   assertEmptyApplicationState({
     organizations,
@@ -187,6 +189,7 @@ async function assertApplicationIsEmpty(database: PrismaClient): Promise<void> {
     audit_logs: auditLogs,
     refresh_sessions: refreshSessions,
     password_reset_tokens: passwordResetTokens,
+    stripe_webhook_events: stripeWebhookEvents,
   })
 }
 

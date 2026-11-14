@@ -2,7 +2,7 @@
 
 ## Status
 
-REST endpoint inventory for the requirements in `PRD/FlowSuite-PRD.docx`. Phase 2 endpoints listed below are implemented in Express and verified against an isolated PostgreSQL test database; future-phase routes remain planned. Protected workspace routes require JWT authentication, derive organization from verified membership, validate input, and enforce backend RBAC. Public invitation endpoints instead derive organization scope from the invitation token (§4.1, §8.1).
+REST endpoint inventory for the requirements in `PRD/FlowSuite-PRD.docx`. Phase 1–3 endpoints are implemented in Express. Protected workspace routes require JWT authentication, derive organization from verified membership, validate input, and enforce backend RBAC. Public invitation endpoints instead derive organization scope from the invitation token (§4.1, §8.1); Stripe webhooks require verified signatures.
 
 The backend routes are mounted at `/v1`; the frontend proxy exposes these to browser requests under `/api/v1`. The complete OpenAPI 3.1 contract for implemented routes is in [openapi.yaml](./openapi.yaml). It records request and response schemas, status codes, authentication, authorization, validation, and tenant-scoping behavior as verified against the backend implementation. This file remains an endpoint inventory and planning reference; the OpenAPI document is the API contract (§8.3, §8.5).
 
@@ -90,23 +90,27 @@ The approved D-02 matrix governs role permissions and the approved D-05 rule gov
 
 | Method | Path | Access | Purpose | Requirement |
 |---|---|---|---|---|
-| GET | `/billing/plans` | Authenticated | Read available plan configuration (exact visibility TBD) | §7, FR-40 |
+| GET | `/billing/plans` | Authenticated | Read available plan configuration | §7, FR-40 |
 | GET | `/billing/subscription` | Owner | View current subscription | FR-40–FR-44 |
-| POST | `/billing/checkout-sessions` | Owner | Create Stripe test-mode checkout for plan change | FR-40–FR-41 |
+| GET | `/billing/usage` | Owner/Admin | Current effective plan and seat/project/API usage and limits | FR-42, FR-50 |
+| POST | `/billing/plan-changes` | Owner | Start checkout, request immediate upgrade, or schedule downgrade through Stripe test mode | FR-40–FR-43 |
+| POST | `/billing/cancel` | Owner | Schedule end-of-period cancellation | §7.2 |
+| DELETE | `/billing/cancellation` | Owner | Reverse a scheduled cancellation | §7.2 |
 | POST | `/billing/webhooks/stripe` | Stripe signature verified, no ordinary JWT | Process signed Stripe events, apply subscription state/limits, and audit plan changes | FR-14, FR-41; exception to §8.1 to confirm |
 | GET | `/billing/invoices` | Owner | Read billing history | FR-45 (Should) |
-| GET | `/usage` | Owner/Admin | Current plan, seats and projects used/limits | FR-50 |
-| GET | `/audit-logs` | Owner/Admin | Paginated, filterable current-org audit events | FR-51 (Should) |
+| GET | `/analytics/summary` | Authenticated; `ADVANCED_ANALYTICS` entitlement required | Advanced analytics summary | §7.1 |
+| GET | `/audit-logs` | Owner/Admin | Organization-scoped audit history with event, target, actor, and date filters plus pagination | FR-51 (Should) |
 
 ## Cross-cutting API rules
 
 - Every write endpoint validates input; use structured, user-readable errors and never return raw stack traces. (§8.1, §8.3)
-- All list endpoints for projects, tasks, and customers support pagination. (§8.2)
+- Project, task, customer, membership, and invitation list screens use bounded server-side pagination (page/pageSize, records total) and retain organization scoping and deterministic server ordering. Projects support q/status filters; tasks support q/status/project filters; customers support q/archive filters. Page sizes are capped at 100 and page numbers at 10000. (§8.2)
+- Stripe invoice history uses Stripe cursor pagination (`startingAfter`/`hasMore`); Stripe does not expose a total record count on this list operation.
 - All tenant lookups must use server-resolved organization scope; apply the approved D-02 role matrix and D-05 assignment visibility filters. (§4.1, §5.6)
-- Enforce the API request limit for the appropriate API traffic; exact exclusions/counting policy is unresolved. (FR-42)
+- Enforce monthly API request limits for authenticated `/v1` API traffic; health checks, auth endpoints, Stripe webhooks, and rejected over-limit requests are not counted. Counters use UTC calendar months. (FR-42)
 - Scope each resource query by the server-derived organization. A caller-supplied organization ID cannot grant access. (§4.1, §5.6, §8.1)
 - OpenAPI/Swagger (or equivalent) must document each implemented endpoint and match implementation. (§8.5, §9)
 
 ## API-level ambiguities
 
-See remaining open items in [REQUIREMENTS.md](./REQUIREMENTS.md#other-ambiguities-and-decisions-to-confirm). Open Phase 2 scope is organization deletion, task deletion, priority, and customer-project links. Remaining future-phase items include billing/webhook behavior, API usage counters, audit-log filtering/pagination, list/pagination contract refinements, and the 500 ms performance profile. Approved D-01–D-05 are final and not reopened by these details.
+See remaining open items in [REQUIREMENTS.md](./REQUIREMENTS.md#other-ambiguities-and-decisions-to-confirm). Open scope includes organization deletion, task deletion, priority, customer-project links, and performance acceptance profile. Billing, usage, and audit-log filtering/pagination are implemented. Approved D-01–D-05 are final and not reopened by these details.

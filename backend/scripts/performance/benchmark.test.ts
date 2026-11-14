@@ -4,6 +4,7 @@ import {
   assertNoConfiguredSecrets,
   createBenchmarkRequests,
   loadLocalConfigurationFrom,
+  measureConcurrentEndpoints,
   measureEndpoint,
   sanitizedOutput,
   serializeReportContents,
@@ -62,7 +63,7 @@ function assertNoSecretsIn(value: string, secrets: string[]): void {
 
 function exampleReport(): PersistedReport {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     runId,
     composeProject: `flowsuite-perf-${runId}`,
     database: {
@@ -76,6 +77,9 @@ function exampleReport(): PersistedReport {
     attemptsPerEndpoint: 100,
     totalAttempts: 700,
     sequential: true,
+    concurrency: 1,
+    warmupDurationSeconds: 0,
+    measurementWindowSeconds: 0,
     retries: 0,
     timing: 'round trip',
     percentileMethod: 'nearest rank',
@@ -331,6 +335,37 @@ test('endpoint measurement makes 100 sequential attempts and does not retry fail
   assert.equal(summary.attempts, 100)
   assert.equal(summary.failedRequests, 2)
   assert.deepEqual(summary.failures.map((failure) => failure.code), ['NETWORK_ERROR', 'HTTP_STATUS'])
+})
+
+test('concurrent measurements keep the configured client bound and summarize every endpoint', async () => {
+  let active = 0
+  let maximumActive = 0
+  let totalCalls = 0
+  const fetcher: typeof fetch = async () => {
+    active += 1
+    totalCalls += 1
+    maximumActive = Math.max(maximumActive, active)
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    active -= 1
+    return new Response('ok', { status: 200 })
+  }
+  const paths = Array.from({ length: 7 }, (_, index) => `/v1/endpoint-${index}`)
+  const summaries = await measureConcurrentEndpoints('http://api:3000', 'test-token', paths, {
+    concurrency: 3,
+    warmupMs: 0,
+    durationMs: 1000,
+  }, fetcher)
+
+  assert.equal(summaries.length, 7)
+  assert.equal(maximumActive, 3)
+  assert.ok(totalCalls > 7)
+  assert.ok(summaries.every((summary) => summary.attempts > 0 && summary.failedRequests === 0))
+  assert.equal(summaries.reduce((sum, summary) => sum + summary.attempts, 0), totalCalls)
+  await assert.rejects(measureConcurrentEndpoints('http://api:3000', 'test-token', paths, {
+    concurrency: 26,
+    warmupMs: 0,
+    durationMs: 1000,
+  }, fetcher), /profile is invalid/)
 })
 
 test('benchmark request URLs paginate all list endpoints but not the dashboard', () => {

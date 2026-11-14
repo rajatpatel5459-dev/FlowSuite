@@ -40,8 +40,8 @@ Phase 1 foundation, schema, registration/login, refresh/logout, password reset, 
 - [x] **IMPLEMENTED; PARTIALLY VERIFIED** Apply the approved D-02 matrix in backend RBAC, API authorization, and frontend affordances; preserve Admin/Manager project create/update/archive rights required by FR-20. Owner can invite Admin/Manager/Member; Admin can invite Manager/Member; Manager/Member cannot invite. Owner-only role changes and organization-name updates are implemented. Manual checks cover selected UI flows, not every endpoint. (§4, FR-20–FR-24)
 - [x] **IMPLEMENTED; PARTIALLY VERIFIED** Build login/register, dashboard, project, task, customer, membership/invitation, and organization-settings screens; ensure responsive UI and role-appropriate affordances. Selected UI flows were manually exercised. (§10 Week 2; §12 UI/UX)
 - [x] **VERIFIED** Implement server-side pagination for project, task, customer, membership, and invitation list endpoints. They validate `page`/`pageSize`, cap page size at 100, apply offset/limit, and return page metadata and total counts; pagination parsing and response metadata have test coverage. (§8.2)
-- [ ] **PENDING ACCEPTANCE** Frontend project, task, customer, membership, and invitation queries request only the first page (`pageSize=100`) and provide no page navigation or load-more. Implement and verify browsing beyond that page against the PRD requirements. (§8.2)
-- [ ] **PENDING ACCEPTANCE** Verify list/dashboard performance against the 500 ms local-test target. The committed isolated local benchmark covered 7 endpoints with 100 sequential requests each (700 requests, zero errors); maximum observed endpoint P95 was 26.291 ms and maximum request latency was 37.187 ms. Formal PRD performance acceptance remains NOT_ASSESSED because the PRD does not define a load profile or percentile. (§8.2)
+- [x] **VERIFIED** Frontend project, task, customer, membership, and invitation lists request bounded server-side pages and provide page-size selection, page/record totals, and previous/next navigation. Search/status/archive filters reset to page one; existing tenant scope and deterministic ordering are preserved. (§8.2)
+- [ ] **PENDING ACCEPTANCE** Verify list/dashboard performance against the 500 ms local-test target. The isolated benchmark covered 7 endpoints with 100 sequential requests each (700 requests, zero errors); highest observed P95 was 38.913 ms and maximum request latency was 80.950 ms. Formal PRD performance acceptance remains NOT_ASSESSED because the PRD does not define a load profile or percentile. See [performance report](./PERFORMANCE-REPORT.md). (§8.2)
 - [ ] **PARTIALLY VERIFIED; PENDING ACCEPTANCE** Verify organization isolation through UI and direct API. Manual checks confirmed Org B could not see or access Org A's project. Automated integration tests additionally verified Admin and Manager same-organization project read/update/archive access, and 404 responses for foreign-organization read/update/archive attempts. Member visibility and restricted archive behavior are also covered. Owner cross-organization read/update checks have existing automated/manual evidence. The complete four-role authorization matrix across all supported operations remains open; project DELETE is not exposed, and archive is the supported operation. See the [manual acceptance report](./MANUAL-ACCEPTANCE-TEST-REPORT.md). (§8.4; §9)
 
 **Exit check:** [ ] **PENDING ACCEPTANCE** Critical CRUD must be end-to-end, scoped, role-authorized server-side, with cross-tenant regression coverage. Do not mark Phase 2 complete until the full four-role direct-API and cross-tenant read/modify/delete acceptance is evidenced. (§3.3, §9; §10 Week 2)
@@ -51,18 +51,18 @@ Phase 1 foundation, schema, registration/login, refresh/logout, password reset, 
 **Goal:** data-driven limits are enforced and upgrades change entitlements. (§10 Week 3)
 
 - [x] **IMPLEMENTED** Seed plan configuration idempotently. (§7)
-- [ ] **PENDING ACCEPTANCE** Complete named entitlement resolution and verify that plan configuration remains separate from business-logic constants. (§5.7, §7, §7.1)
-- [ ] **PENDING ACCEPTANCE** Implement Stripe test-mode checkout and webhook; apply plan changes only after webhook processing. Stripe checkout/webhook and billing flow are not implemented. (FR-40–FR-41; §9)
+- [x] **IMPLEMENTED** Resolve named entitlements from plan configuration and enforce them on backend routes. (§5.7, §7, §7.1)
+- [x] **IMPLEMENTED** Implement Stripe test-mode checkout, signed/idempotent webhooks, and webhook-driven plan changes. (FR-40–FR-41; §9)
 - [x] **IMPLEMENTED** Enforce seat and project limits. (FR-21, FR-42–FR-43)
-- [ ] **PENDING ACCEPTANCE** Record and enforce monthly API-request limits; monthly usage recording/enforcement is not implemented. (FR-42–FR-43)
+- [x] **IMPLEMENTED** Record and enforce monthly API-request limits with serialized organization-scoped counters. (FR-42–FR-43)
 - [x] **VERIFIED** Test approved invitation seat reservations and atomic conversion to active membership. (§8.4; FR-42–FR-43; D-03)
 - [ ] **PENDING ACCEPTANCE** Verify concurrent invitation limit behavior. (FR-42–FR-43; D-03)
 - [ ] **PENDING ACCEPTANCE** Implement only the simple usage-reset job allowed by the selected Option A stack. (§3.2, §5.1)
-- [ ] **PENDING ACCEPTANCE** Build the Must usage dashboard, actionable API-limit UI, and billing/plan flow; these are not implemented. Add Should-have invoice history only if capacity permits. (FR-40–FR-41, FR-43, FR-50 Must; FR-45 Should; §10 Week 3)
-- [x] **IMPLEMENTED** Add Must audit writes for required actions and append-only database protections. The Owner/Admin audit-log browsing UI/API remains unimplemented. Add the Should-have paginated, filterable audit read screen only if capacity permits. (FR-14 Must, FR-51 Should; §10 Week 3)
-- [ ] **PENDING ACCEPTANCE** After Must billing behavior, implement Should-have grace-period and invoice behavior if schedule permits and once unresolved lifecycle details are decided. (FR-44–FR-45)
+- [x] **IMPLEMENTED** Build the responsive usage dashboard, actionable limit UI, billing flows, and invoice history. (FR-40–FR-41, FR-43, FR-45, FR-50; §10 Week 3)
+- [x] **VERIFIED** Add Must audit writes for required actions and append-only database protections. The Owner/Admin paginated, filterable audit API and screen are implemented and targeted integration/UI checks pass. (FR-14 Must, FR-51 Should; §10 Week 3)
+- [x] **IMPLEMENTED** Handle payment failure, grace period, expiry, cancellation, and invoice history. Confirm grace duration during Phase 4 because the PRD leaves it unspecified. (FR-44–FR-45)
 
-**Exit check:** [ ] **PENDING ACCEPTANCE** Verify Free plan limits, checkout/webhook plan transition, audit events, and usage view. Billing, monthly API usage, and the usage view remain incomplete. (§7, §9; §10 Week 3)
+**Exit check:** [ ] **PENDING ACCEPTANCE** Complete Stripe provider test-mode lifecycle acceptance and verify audit events and limits against real signed sandbox events. The seven-day grace policy is documented; provider-driven payment failure remains unverified. The Owner/Admin audit-log read screen is implemented and targeted checks pass. (§7, §9; §10 Week 3)
 
 ## Phase 4 — Hardening, documentation, deployment
 
@@ -70,8 +70,11 @@ Phase 1 foundation, schema, registration/login, refresh/logout, password reset, 
 
 - [x] **VERIFIED** Configure and exceed the 70% backend business-logic statement coverage threshold: 79.97% statement coverage; 65 tests across 8 files passed in the latest run. Remaining coverage and acceptance gaps are not thereby closed. (§8.4)
 - [ ] **PENDING ACCEPTANCE** Complete hardening review for rate limiting, write validation, and consistent error format. Login rate limiting is a Should-have and is not implemented. (FR-06 Should; §8.1, §8.3)
-- [x] **VERIFIED** Complete API documentation, README, and 1–2 page architecture note. [OpenAPI](./openapi.yaml) documents all 37 implemented routes with 37 unique operation IDs and passed OpenAPI 3.1 validation; the [README](../README.md) documents setup, environment variable names and tests; [IMPLEMENTATION-ARCHITECTURE.md](./IMPLEMENTATION-ARCHITECTURE.md) is present. (§8.5, §11)
-- [x] **VERIFIED** Run Compose with PostgreSQL, Redis, backend, frontend and Mailpit; all five services were healthy locally. (§9, §11)
+- [x] **VERIFIED** Add Owner/Admin audit-history API and responsive filterable screen. Integration coverage verifies authorization, tenant isolation, filters, pagination, and validation. (FR-51)
+- [x] **VERIFIED** Complete API documentation, README, and 1–2 page architecture note. [OpenAPI](./openapi.yaml) documents 47 unique operations, including billing, entitlement, and audit routes; YAML parsing passed. The [README](../README.md) documents setup, environment variables, tests, and Phase 4 reports; [IMPLEMENTATION-ARCHITECTURE.md](./IMPLEMENTATION-ARCHITECTURE.md) describes the implemented design. (§8.5, §11)
+- [x] **VERIFIED** Apply all six Prisma migrations to a fresh `flowsuite_phase4_test` database and seed default plans successfully.
+- [x] **VERIFIED** Full backend regression: 83 tests passed across 13 files at 77.92% statement coverage. Frontend regression: 14 tests passed across 3 files. See [test report](./PHASE-4-TEST-REPORT.md).
+- [x] **VERIFIED** Rebuild and run Compose with PostgreSQL, Redis, backend, frontend and Mailpit; all five services healthy, API and frontend HTTP checks passed, and published ports bind to loopback. (§9, §11)
 - [ ] **PENDING ACCEPTANCE** Deploy to one cloud host and verify the deployed app against Section 9. Cloud deployment is not completed or verified. (§10 Week 4, §11)
 - [x] **VERIFIED** Preserve incremental commit history and document selected manual acceptance checks in the [manual acceptance report](./MANUAL-ACCEPTANCE-TEST-REPORT.md).
 - [ ] **PENDING ACCEPTANCE** Prepare and complete the required recorded/live Section 9 walkthrough. Existing manual and automated checks are selected evidence only, not the full walkthrough. (§9, §11)

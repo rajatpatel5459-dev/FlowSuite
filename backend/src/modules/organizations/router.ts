@@ -27,6 +27,7 @@ import {
   withOrganizationLock,
   uuid,
 } from '../common.js'
+import { effectivePlan, nextPlanForLimit } from '../billing/limits.js'
 
 const inviteRoles = [MembershipRole.OWNER, MembershipRole.ADMIN]
 const assignmentRoles = [...inviteRoles, MembershipRole.MANAGER]
@@ -173,12 +174,21 @@ export function createOrganizationsRouter(
           }),
           transaction.subscription.findUnique({
             where: { organizationId: currentInvitation.organizationId },
-            include: { plan: { select: { seatLimit: true } } },
+            include: { plan: true },
           }),
         ])
         if (!subscription) fail(503, 'SUBSCRIPTION_NOT_CONFIGURED', 'Organization plan is not configured')
-        if (activeMemberships + otherPendingInvitations >= subscription.plan.seatLimit) {
-          fail(409, 'SEAT_LIMIT_REACHED', 'The organization has no available seat for this invitation')
+        const plan = await effectivePlan(transaction, subscription)
+        const seatUsage = activeMemberships + otherPendingInvitations
+        if (seatUsage >= plan.seatLimit) {
+          const upgradePlan = await nextPlanForLimit(transaction, 'seats', plan.seatLimit)
+          const guidance = upgradePlan ? ` Upgrade to ${upgradePlan} to add more seats.` : ''
+          fail(
+            409,
+            'SEAT_LIMIT_REACHED',
+            `The ${plan.name} plan's seat limit has been reached (${seatUsage}/${plan.seatLimit}).${guidance}`,
+            { currentPlan: plan.name, usage: seatUsage, limit: plan.seatLimit, ...(upgradePlan ? { upgradePlan } : {}) },
+          )
         }
 
         const latestUser = await transaction.user.findUnique({ where: { email }, include: { membership: true } })
@@ -350,7 +360,8 @@ export function createOrganizationsRouter(
   router.get('/organization/invitations', requireRoles(...inviteRoles), async (request, response) => {
     const actor = context(response)
     const { page, pageSize, skip } = pagination(request)
-    const [items, total] = await Promise.all([
+    const now = new Date()
+    const [items, total, pendingCount] = await Promise.all([
       database.invitation.findMany({
         where: { organizationId: actor.organizationId },
         orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
@@ -368,8 +379,9 @@ export function createOrganizationsRouter(
         },
       }),
       database.invitation.count({ where: { organizationId: actor.organizationId } }),
+      database.invitation.count({ where: { organizationId: actor.organizationId, status: InvitationStatus.PENDING, expiresAt: { gt: now } } }),
     ])
-    response.json({ items, page, pageSize, total })
+    response.json({ items, page, pageSize, total, pendingCount })
   })
 
   router.post('/organization/invitations', requireRoles(...inviteRoles), async (request, response) => {
@@ -449,12 +461,21 @@ export function createOrganizationsRouter(
           }),
           transaction.subscription.findUnique({
             where: { organizationId: actor.organizationId },
-            include: { plan: { select: { seatLimit: true } } },
+            include: { plan: true },
           }),
         ])
         if (!subscription) fail(503, 'SUBSCRIPTION_NOT_CONFIGURED', 'Organization plan is not configured')
-        if (activeMemberships + pendingInvitations >= subscription.plan.seatLimit) {
-          fail(409, 'SEAT_LIMIT_REACHED', 'The organization has no available seat')
+        const plan = await effectivePlan(transaction, subscription)
+        const seatUsage = activeMemberships + pendingInvitations
+        if (seatUsage >= plan.seatLimit) {
+          const upgradePlan = await nextPlanForLimit(transaction, 'seats', plan.seatLimit)
+          const guidance = upgradePlan ? ` Upgrade to ${upgradePlan} to add more seats.` : ''
+          fail(
+            409,
+            'SEAT_LIMIT_REACHED',
+            `The ${plan.name} plan's seat limit has been reached (${seatUsage}/${plan.seatLimit}).${guidance}`,
+            { currentPlan: plan.name, usage: seatUsage, limit: plan.seatLimit, ...(upgradePlan ? { upgradePlan } : {}) },
+          )
         }
 
         const created = await transaction.invitation.create({

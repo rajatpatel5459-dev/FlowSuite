@@ -2,7 +2,9 @@
 
 FlowSuite is a multi-tenant SaaS workspace application. The implemented product includes email/password authentication and password reset, organization membership and invitations, role-based access, tenant-scoped projects, tasks and customers, organization-name settings, and a role-scoped dashboard. The backend is built with Node.js, Express, TypeScript, Prisma and PostgreSQL; the frontend uses React, Vite and TypeScript.
 
-The current implementation does **not** include billing or Stripe APIs, a usage dashboard, customer-project links, or task deletion. Redis is part of the local Compose stack, but those unimplemented product features should not be inferred from its presence.
+The implemented product includes plan-based entitlements and seat, project, and monthly API request limits; Stripe test-mode checkout, subscription webhooks, cancellation/downgrade handling, billing APIs, and an organization-scoped billing and usage dashboard. Configure Stripe test-mode credentials and matching monthly price IDs before using paid-plan changes. Customer-project links and task deletion are not implemented. Redis is part of the local Compose stack but is not currently used by application code.
+
+Phase 4 verification status, performance measurements, deployment prerequisites, and the remaining manual acceptance checklist are documented in [the final acceptance report](./docs/FINAL-ACCEPTANCE-REPORT.md) and [walkthrough checklist](./docs/PHASE-4-ACCEPTANCE-WALKTHROUGH.md). Stripe provider verification remains blocked pending mentor approval; no provider checkout has been performed.
 
 ## Prerequisites
 
@@ -18,7 +20,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
 ```
 
-Never commit `.env` files or use these local settings as production credentials. Compose requires `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`, and `CSRF_SECRET` in the root `.env`. Use separate random values of at least 32 bytes for the JWT and CSRF secrets. The examples also document configurable service ports, `WEB_ORIGIN`, and `COOKIE_SECURE`.
+Never commit `.env` files or use these local settings as production credentials. Compose requires `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`, and `CSRF_SECRET` in the root `.env`. Use separate random values of at least 32 bytes for the JWT and CSRF secrets. For paid plans, configure `STRIPE_SECRET_KEY` with an `sk_test_` key, `STRIPE_WEBHOOK_SECRET` with the signing secret, and the Starter/Professional monthly price IDs. Stripe prices must be active recurring monthly prices matching seeded INR plan amounts. Never use live-mode credentials. The examples also document configurable service ports, `WEB_ORIGIN`, and `COOKIE_SECURE`.
 
 For direct backend development, configure `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `CSRF_SECRET`, and `WEB_ORIGIN` in `backend\.env`. Email flows also require `SMTP_HOST` and `SMTP_PORT` to point to the local Mailpit service; `SMTP_FROM`, `NODE_ENV`, `PORT`, and `COOKIE_SECURE` are also documented in the example. `WEB_ORIGIN` must list the exact frontend origins used in the browser.
 
@@ -125,5 +127,10 @@ Backend coverage uses V8 and enforces a minimum of **70% statement coverage**. B
 - [Implementation architecture](./docs/IMPLEMENTATION-ARCHITECTURE.md)
 - [Database design](./docs/DATABASE-DESIGN.md)
 - [Development roadmap](./docs/DEVELOPMENT-ROADMAP.md)
+- [Phase 4 test report](./docs/PHASE-4-TEST-REPORT.md)
+- [Security review](./docs/SECURITY-REPORT.md)
+- [Performance report](./docs/PERFORMANCE-REPORT.md)
+- [Deployment guide and readiness](./docs/DEPLOYMENT-GUIDE.md)
+- [Final acceptance report](./docs/FINAL-ACCEPTANCE-REPORT.md)
 
 These documents include planned and unresolved items as well as implemented scope; consult the feature checklist and API documentation before treating a planned item as available.

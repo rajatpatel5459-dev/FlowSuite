@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { apiRequest } from '../../services/api/client'
 import type { AssignableMember, ListResponse, Project } from '../../services/api/workspace'
+import PaginationControls from '../../components/PaginationControls'
 
 interface ProjectsPageProps {
   accessToken: string
@@ -23,6 +24,9 @@ export default function ProjectsPage({ accessToken, role }: ProjectsPageProps) {
   const [form, setForm] = useState<ProjectForm>(emptyForm)
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('all')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const [total, setTotal] = useState(0)
   const [showForm, setShowForm] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -30,26 +34,21 @@ export default function ProjectsPage({ accessToken, role }: ProjectsPageProps) {
 
   const canManage = ['OWNER', 'ADMIN', 'MANAGER'].includes(role)
 
-  async function loadProjects() {
-    const result = await apiRequest<ListResponse<Project>>('/v1/projects?pageSize=100', accessToken)
-    setProjects(result.items)
-  }
-
   useEffect(() => {
     let active = true
-    async function load() {
+    async function loadProjects() {
       setLoading(true)
       try {
-        const [projectResult, memberResult] = await Promise.all([
-          apiRequest<ListResponse<Project>>('/v1/projects?pageSize=100', accessToken),
-          canManage
-            ? apiRequest<{ items: AssignableMember[] }>('/v1/organization/assignable-members', accessToken)
-            : Promise.resolve({ items: [] }),
-        ])
+        const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+        if (search.trim()) query.set('q', search.trim())
+        if (status !== 'all') query.set('status', status)
+        const projectResult = await apiRequest<ListResponse<Project>>(`/v1/projects?${query}`, accessToken)
         if (active) {
           setProjects(projectResult.items)
-          setMembers(memberResult.items)
+          setTotal(projectResult.total)
           setError('')
+          const lastPage = Math.max(1, Math.ceil(projectResult.total / pageSize))
+          if (page > lastPage) setPage(lastPage)
         }
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : 'Unable to load projects.')
@@ -57,14 +56,18 @@ export default function ProjectsPage({ accessToken, role }: ProjectsPageProps) {
         if (active) setLoading(false)
       }
     }
-    void load()
+    void loadProjects()
+    return () => { active = false }
+  }, [accessToken, page, pageSize, search, status])
+
+  useEffect(() => {
+    if (!canManage) return
+    let active = true
+    apiRequest<{ items: AssignableMember[] }>('/v1/organization/assignable-members', accessToken)
+      .then((result) => { if (active) setMembers(result.items) })
+      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'Unable to load members.') })
     return () => { active = false }
   }, [accessToken, canManage])
-
-  const filtered = useMemo(() => projects.filter((project) => {
-    const matchesText = `${project.name} ${project.description ?? ''}`.toLowerCase().includes(search.toLowerCase())
-    return matchesText && (status === 'all' || project.status === status)
-  }), [projects, search, status])
 
   function startCreate() {
     setEditing(null)
@@ -96,7 +99,7 @@ export default function ProjectsPage({ accessToken, role }: ProjectsPageProps) {
     setError('')
     try {
       if (editing) {
-        const result = await apiRequest<{ item: Project }>(`/v1/projects/${editing.id}`, accessToken, {
+        await apiRequest<{ item: Project }>(`/v1/projects/${editing.id}`, accessToken, {
           method: 'PATCH',
           body: {
             name: form.name,
@@ -104,20 +107,38 @@ export default function ProjectsPage({ accessToken, role }: ProjectsPageProps) {
             assignedMembershipIds: form.assignedMembershipIds,
           },
         })
-        setProjects((current) => current.map((item) => item.id === result.item.id ? result.item : item))
       } else {
         const result = await apiRequest<{ item: Project }>('/v1/projects', accessToken, {
           method: 'POST',
           body: { name: form.name, description: form.description || null },
         })
-        setProjects((current) => [result.item, ...current])
+        const matchesSearch = `${result.item.name} ${result.item.description ?? ''}`.toLowerCase().includes(search.trim().toLowerCase())
+        if (page === 1 && matchesSearch && (status === 'all' || status === result.item.status)) {
+          setProjects((current) => [result.item, ...current.filter((item) => item.id !== result.item.id)].slice(0, pageSize))
+          setTotal((current) => current + 1)
+        }
       }
       setShowForm(false)
       setForm(emptyForm)
+      if (page !== 1) setPage(1)
+      else if (editing) void reloadProjects()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to save project.')
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function reloadProjects() {
+    const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+    if (search.trim()) query.set('q', search.trim())
+    if (status !== 'all') query.set('status', status)
+    try {
+      const result = await apiRequest<ListResponse<Project>>(`/v1/projects?${query}`, accessToken)
+      setProjects(result.items)
+      setTotal(result.total)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to load projects.')
     }
   }
 
@@ -132,7 +153,7 @@ export default function ProjectsPage({ accessToken, role }: ProjectsPageProps) {
           body: { status: 'ACTIVE' },
         })
       }
-      await loadProjects()
+      await reloadProjects()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to update project.')
     }
@@ -174,11 +195,11 @@ export default function ProjectsPage({ accessToken, role }: ProjectsPageProps) {
         </section>
       )}
       <div className="filter-toolbar">
-        <label className="search-field"><span aria-hidden="true">⌕</span><span className="visually-hidden">Search projects</span><input placeholder="Search projects" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-        <label className="filter-field"><span className="visually-hidden">Filter projects by status</span><select value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option><option value="ACTIVE">Active</option><option value="ARCHIVED">Archived</option></select></label>
+        <label className="search-field"><span aria-hidden="true">⌕</span><span className="visually-hidden">Search projects</span><input maxLength={200} placeholder="Search projects" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} /></label>
+        <label className="filter-field"><span className="visually-hidden">Filter projects by status</span><select aria-label="Filter projects by status" value={status} onChange={(event) => { setStatus(event.target.value); setPage(1) }}><option value="all">All statuses</option><option value="ACTIVE">Active</option><option value="ARCHIVED">Archived</option></select></label>
       </div>
       <section className="panel resource-list" aria-label="Projects">
-        {loading ? <p className="subtle-note">Loading projects…</p> : filtered.length === 0 ? <p className="subtle-note">No projects match this view.</p> : filtered.map((project) => (
+        {loading ? <p className="subtle-note">Loading projects…</p> : projects.length === 0 ? <p className="subtle-note">No projects match this view.</p> : projects.map((project) => (
           <article className="resource-row" key={project.id}>
             <div className="resource-main"><strong>{project.name}</strong><span>{project.description || 'No description'}</span><small>{project._count?.tasks ?? 0} tasks · {project.assignments?.length ?? 0} direct members</small></div>
             <span className={`status-pill${project.status === 'ARCHIVED' ? ' status-readonly' : ''}`}>{project.status.toLowerCase()}</span>
@@ -190,6 +211,7 @@ export default function ProjectsPage({ accessToken, role }: ProjectsPageProps) {
           </article>
         ))}
       </section>
+      <PaginationControls label="Projects" page={page} pageSize={pageSize} total={total} loading={loading} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1) }} />
       {selectedProject && <section className="panel detail-panel"><div className="panel-heading"><div><h2>{selectedProject.name}</h2><p>{selectedProject.description || 'No description provided.'}</p></div><button className="quiet-button" type="button" onClick={() => setSelectedProject(null)}>Close</button></div><p className="subtle-note">Status: {selectedProject.status.toLowerCase()} · Direct member assignments: {selectedProject.assignments?.length ?? 0} · Tasks: {selectedProject._count?.tasks ?? 0}</p></section>}
     </div>
   )

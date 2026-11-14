@@ -18,11 +18,12 @@
     "db:seed": "prisma db seed"
   },
   "dependencies": {
-    "@prisma/client": "6.19.0",
+    "@prisma/client": "6.19.3",
     "bcrypt": "^6.0.0",
     "dotenv": "^16.6.1",
     "express": "^5.1.0",
-    "nodemailer": "^10.5.0"
+    "nodemailer": "^10.5.0",
+    "stripe": "^18.5.0"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
@@ -31,7 +32,7 @@
     "@types/supertest": "^6.0.3",
     "@vitest/coverage-v8": "5.1.0",
     "oxlint": "^1.90.0",
-    "prisma": "6.19.0",
+    "prisma": "6.19.3",
     "supertest": "^7.1.1",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",
@@ -39,5 +40,10 @@
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "deepmerge-ts": "8.0.2"
+    }
   }
 }

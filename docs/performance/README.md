@@ -50,11 +50,19 @@ The measured GET endpoints are:
 6. `/v1/organization/invitations`
 7. `/v1/dashboard`
 
-Each endpoint receives exactly 100 sequential requests, for 700 measured attempts total. There are no retries. Latency uses a monotonic timer from the start of `fetch` through complete response-body reading, so it covers the full HTTP round trip. The body is not saved. Response-body sizes count bytes returned by Fetch after transfer decoding, not wire bytes. A non-2xx response, network error, or response-body read error is recorded as a failure; the run continues without retry.
+The default profile sends exactly 100 sequential requests to each endpoint (700 measured attempts total). To run the bounded concurrent profile, use:
+
+```powershell
+npm.cmd exec -- tsx scripts/performance/benchmark.ts --concurrent
+```
+
+The concurrent profile warms up for 10 seconds, then runs 10 clients for a 60-second measurement window. Clients rotate evenly through the seven endpoints and use the same isolated Owner token; no more than 10 requests are in flight. Each attempt is counted once without retries, and in-flight requests are drained at the end of the measurement window. Endpoint request counts are therefore variable but the combined count is exact in the report. The cap is well below the harness's supported maximum of 25 clients and limits the run to one isolated benchmark database/API stack. The fixture has a Professional API allowance of 100,000 requests for its UTC month; stop and investigate if responses approach quota errors.
+
+Both profiles use a monotonic timer from the start of `fetch` through full response-body reading. Bodies are not saved. Response-body sizes count bytes returned by Fetch after transfer decoding, not wire bytes. A non-2xx response, network error, or body-read error is recorded as a failure; the run continues without retry. Per-endpoint P50/P95/P99/max and total request count/concurrency are written to JSON and Markdown.
 
 Each endpoint reports average, nearest-rank P50/P95/P99, maximum latency, status-code counts, each attempt's status/latency/body size, failed-request details, and average/minimum/maximum response-body size. Results are saved as matching JSON and Markdown files under `docs/performance/results/`. Reports contain no credentials, tokens, cookies, connection strings, or response bodies.
 
-The report records the PRD's local target of common list/dashboard queries under 500 ms, but labels it **NOT ASSESSED**. The PRD does not define the load profile or percentile for acceptance; measured values alone do not constitute acceptance.
+The report records the PRD's local target of common list/dashboard queries under 500 ms, but labels it **NOT ASSESSED**. The PRD does not define the load profile or percentile for acceptance. The concurrent profile is a documented proposal, not an approved PRD amendment; measured values alone do not constitute acceptance.
 
 ## Stopping and retained data
 
@@ -75,5 +83,5 @@ Earlier documentation reported a local run with 700 requests, zero errors, a max
 Run the safety and metrics unit tests from `backend` without Docker or database access:
 
 ```powershell
-node --import tsx --test scripts/performance/benchmark.test.ts
+npm.cmd exec -- tsx --test scripts/performance/benchmark.test.ts
 ```

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { apiRequest } from '../../services/api/client'
 import type { AssignableMember, ListResponse, Project, Task } from '../../services/api/workspace'
+import PaginationControls from '../../components/PaginationControls'
 
 interface TasksPageProps {
   accessToken: string
@@ -29,8 +30,17 @@ export default function TasksPage({ accessToken, role }: TasksPageProps) {
   const [tasks, setTasks] = useState<Task[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [members, setMembers] = useState<AssignableMember[]>([])
+  const [projectSearch, setProjectSearch] = useState('')
+  const [projectPage, setProjectPage] = useState(1)
+  const [projectPageSize, setProjectPageSize] = useState(20)
+  const [projectTotal, setProjectTotal] = useState(0)
+  const [projectOptionsLoading, setProjectOptionsLoading] = useState(false)
+  const [selectedProjectOption, setSelectedProjectOption] = useState<Project | null>(null)
   const [filter, setFilter] = useState('all')
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const [total, setTotal] = useState(0)
   const [editing, setEditing] = useState<Task | null>(null)
   const [form, setForm] = useState<TaskForm>(emptyForm)
   const [showForm, setShowForm] = useState(false)
@@ -41,26 +51,21 @@ export default function TasksPage({ accessToken, role }: TasksPageProps) {
   const canAssign = canCreate
   const canEdit = role === 'OWNER' || role === 'ADMIN' || role === 'MANAGER'
 
-  async function loadTasks() {
-    const result = await apiRequest<ListResponse<Task>>('/v1/tasks?pageSize=100', accessToken)
-    setTasks(result.items)
-  }
-
   useEffect(() => {
     let active = true
-    async function load() {
+    async function loadTaskPage() {
+      setLoading(true)
+      setError('')
       try {
-        const [taskResult, projectResult, memberResult] = await Promise.all([
-          apiRequest<ListResponse<Task>>('/v1/tasks?pageSize=100', accessToken),
-          apiRequest<ListResponse<Project>>('/v1/projects?pageSize=100', accessToken),
-          canAssign
-            ? apiRequest<{ items: AssignableMember[] }>('/v1/organization/assignable-members', accessToken)
-            : Promise.resolve({ items: [] }),
-        ])
+        const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+        if (search.trim()) query.set('q', search.trim())
+        if (filter !== 'all') query.set('status', filter)
+        const taskResult = await apiRequest<ListResponse<Task>>(`/v1/tasks?${query}`, accessToken)
         if (active) {
           setTasks(taskResult.items)
-          setProjects(projectResult.items.filter((project) => project.status === 'ACTIVE'))
-          setMembers(memberResult.items)
+          setTotal(taskResult.total)
+          const lastPage = Math.max(1, Math.ceil(taskResult.total / pageSize))
+          if (page > lastPage) setPage(lastPage)
         }
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : 'Unable to load tasks.')
@@ -68,18 +73,47 @@ export default function TasksPage({ accessToken, role }: TasksPageProps) {
         if (active) setLoading(false)
       }
     }
-    void load()
+    void loadTaskPage()
+    return () => { active = false }
+  }, [accessToken, page, pageSize, search, filter])
+
+  useEffect(() => {
+    if (!canCreate) return
+    let active = true
+    async function loadOptions() {
+      try {
+        const query = new URLSearchParams({ page: String(projectPage), pageSize: String(projectPageSize), status: 'ACTIVE' })
+        if (projectSearch.trim()) query.set('q', projectSearch.trim())
+        const projectResult = await apiRequest<ListResponse<Project>>(`/v1/projects?${query}`, accessToken)
+        if (active) {
+          setProjects(projectResult.items)
+          setProjectTotal(projectResult.total)
+          const lastPage = Math.max(1, Math.ceil(projectResult.total / projectPageSize))
+          if (projectPage > lastPage) setProjectPage(lastPage)
+        }
+      } catch (reason) {
+        if (active) setError(reason instanceof Error ? reason.message : 'Unable to load project options.')
+      } finally {
+        if (active) setProjectOptionsLoading(false)
+      }
+    }
+    void loadOptions()
+    return () => { active = false }
+  }, [accessToken, canCreate, projectPage, projectPageSize, projectSearch])
+
+  useEffect(() => {
+    if (!canAssign) return
+    let active = true
+    apiRequest<{ items: AssignableMember[] }>('/v1/organization/assignable-members', accessToken)
+      .then((result) => { if (active) setMembers(result.items) })
+      .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : 'Unable to load members.') })
     return () => { active = false }
   }, [accessToken, canAssign])
-
-  const filtered = useMemo(() => tasks.filter((task) => {
-    const matchesText = `${task.title} ${task.project?.name ?? ''} ${task.assignee?.user?.name ?? ''}`.toLowerCase().includes(search.toLowerCase())
-    return matchesText && (filter === 'all' || task.status === filter)
-  }), [tasks, search, filter])
 
   function startCreate() {
     setEditing(null)
     setForm({ ...emptyForm, projectId: projects[0]?.id ?? '' })
+    setSelectedProjectOption(projects[0] ?? null)
     setShowForm(true)
     setError('')
   }
@@ -129,11 +163,24 @@ export default function TasksPage({ accessToken, role }: TasksPageProps) {
       }
       setShowForm(false)
       setForm(emptyForm)
-      await loadTasks()
+      await reloadTasks()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to save task.')
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function reloadTasks() {
+    const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+    if (search.trim()) query.set('q', search.trim())
+    if (filter !== 'all') query.set('status', filter)
+    try {
+      const result = await apiRequest<ListResponse<Task>>(`/v1/tasks?${query}`, accessToken)
+      setTasks(result.items)
+      setTotal(result.total)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to load tasks.')
     }
   }
 
@@ -146,7 +193,12 @@ export default function TasksPage({ accessToken, role }: TasksPageProps) {
       {error && <p className="form-message error-message" role="alert">{error}</p>}
       {showForm && <section className="panel"><div className="panel-heading"><div><h2>{editing ? 'Update task' : 'Create task'}</h2><p>{role === 'MEMBER' ? 'Members may update status on tasks assigned to them.' : 'Task operations are limited to your organization.'}</p></div></div>
         <form className="resource-form" onSubmit={(event) => void save(event)}>
-          {!editing && <label className="form-field">Project<select required value={form.projectId} onChange={(event) => setForm({ ...form, projectId: event.target.value })}><option value="">Choose a project</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>}
+          {!editing && <>
+            <label className="form-field">Search active projects<input maxLength={200} placeholder="Search projects" value={projectSearch} onChange={(event) => { setProjectSearch(event.target.value); setProjectPage(1); setProjectOptionsLoading(true) }} /></label>
+            <label className="form-field">Project<select required disabled={projectOptionsLoading} value={form.projectId} onChange={(event) => { const project = projects.find((item) => item.id === event.target.value) ?? null; setForm({ ...form, projectId: event.target.value }); setSelectedProjectOption(project) }}><option value="">Choose a project</option>{selectedProjectOption && !projects.some((project) => project.id === selectedProjectOption.id) && <option value={selectedProjectOption.id}>{selectedProjectOption.name}</option>}{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+            {!projectOptionsLoading && projects.length === 0 && <p className="subtle-note">No active projects match this search.</p>}
+            <PaginationControls label="Active project choices" page={projectPage} pageSize={projectPageSize} total={projectTotal} loading={projectOptionsLoading} onPageChange={(nextPage) => { setProjectPage(nextPage); setProjectOptionsLoading(true) }} onPageSizeChange={(size) => { setProjectPageSize(size); setProjectPage(1); setProjectOptionsLoading(true) }} />
+          </>}
           {role !== 'MEMBER' && <label className="form-field">Title<input required maxLength={240} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} /></label>}
           {role !== 'MEMBER' && <label className="form-field">Description<textarea rows={3} maxLength={5000} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>}
           {editing && <label className="form-field">Status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value as Task['status'] })}><option value="TODO">To do</option><option value="IN_PROGRESS">In progress</option><option value="DONE">Done</option></select></label>}
@@ -156,11 +208,11 @@ export default function TasksPage({ accessToken, role }: TasksPageProps) {
         </form>
       </section>}
       <div className="filter-toolbar">
-        <label className="search-field"><span aria-hidden="true">⌕</span><span className="visually-hidden">Search tasks</span><input placeholder="Search tasks" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-        <label className="filter-field"><span className="visually-hidden">Filter tasks by status</span><select value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">All statuses</option><option value="TODO">To do</option><option value="IN_PROGRESS">In progress</option><option value="DONE">Done</option></select></label>
+        <label className="search-field"><span aria-hidden="true">⌕</span><span className="visually-hidden">Search tasks</span><input maxLength={200} placeholder="Search tasks" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} /></label>
+        <label className="filter-field"><span className="visually-hidden">Filter tasks by status</span><select aria-label="Filter tasks by status" value={filter} onChange={(event) => { setFilter(event.target.value); setPage(1) }}><option value="all">All statuses</option><option value="TODO">To do</option><option value="IN_PROGRESS">In progress</option><option value="DONE">Done</option></select></label>
       </div>
       <section className="panel resource-list" aria-label="Tasks">
-        {loading ? <p className="subtle-note">Loading tasks…</p> : filtered.length === 0 ? <p className="subtle-note">No tasks match this view.</p> : filtered.map((task) => (
+        {loading ? <p className="subtle-note">Loading tasks…</p> : tasks.length === 0 ? <p className="subtle-note">No tasks match this view.</p> : tasks.map((task) => (
           <article className="resource-row" key={task.id}>
             <div className="resource-main"><strong>{task.title}</strong><span>{task.project?.name ?? 'Project'} · {task.assignee?.user?.name ?? 'Unassigned'}</span><small>{task.dueAt ? `Due ${new Date(task.dueAt).toLocaleDateString()}` : 'No due date'}</small></div>
             <span className="status-pill">{task.status.replace('_', ' ').toLowerCase()}</span>
@@ -168,6 +220,7 @@ export default function TasksPage({ accessToken, role }: TasksPageProps) {
           </article>
         ))}
       </section>
+      <PaginationControls label="Tasks" page={page} pageSize={pageSize} total={total} loading={loading} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1) }} />
     </div>
   )
 }

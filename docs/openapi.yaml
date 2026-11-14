@@ -43,6 +43,12 @@ tags:
     description: Organization-scoped customer management.
   - name: Dashboard
     description: Role-scoped dashboard summaries and activity.
+  - name: Billing
+    description: Authenticated organization plan, subscription, usage, and invoice operations.
+  - name: Analytics
+    description: Plan-entitled advanced analytics.
+  - name: Audit log
+    description: Organization-scoped sensitive activity history for Owner and Admin members.
 paths:
   /health:
     get:
@@ -782,6 +788,14 @@ paths:
       parameters:
         - $ref: '#/components/parameters/Page'
         - $ref: '#/components/parameters/PageSize'
+        - name: q
+          in: query
+          description: Case-insensitive substring search over project name and description.
+          schema: { type: string, maxLength: 200 }
+        - name: status
+          in: query
+          description: Filter projects by status.
+          schema: { $ref: '#/components/schemas/ProjectStatus' }
       responses:
         '200':
           description: Paginated projects with caller-visible assignments and task counts
@@ -1022,6 +1036,10 @@ paths:
         - name: status
           in: query
           schema: { $ref: '#/components/schemas/TaskStatus' }
+        - name: q
+          in: query
+          description: Case-insensitive substring search over task title, project name, and assignee name.
+          schema: { type: string, maxLength: 200 }
       responses:
         '200':
           description: Paginated tasks with project and assignee summaries
@@ -1208,8 +1226,8 @@ paths:
         - $ref: '#/components/parameters/PageSize'
         - name: q
           in: query
-          description: Case-insensitive substring search over name and email.
-          schema: { type: string }
+          description: Case-insensitive substring search over name, email, and phone.
+          schema: { type: string, maxLength: 200 }
         - name: includeArchived
           in: query
           description: Set true to include archived customers; false or omitted returns only active customers.
@@ -1396,6 +1414,175 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /v1/billing/plans:
+    get:
+      tags: [Billing]
+      operationId: listBillingPlans
+      summary: List available plans
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Configured plan limits, prices, and named entitlements
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /v1/billing/subscription:
+    get:
+      tags: [Billing]
+      operationId: getBillingSubscription
+      summary: Read current organization subscription
+      description: Owner only. Includes stored subscription and effective plan; expired/past-grace access resolves to Free-plan limits.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Current subscription and plan details, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /v1/billing/usage:
+    get:
+      tags: [Billing]
+      operationId: getBillingUsage
+      summary: Read current plan usage
+      description: Owner and Admin. API request usage is measured in UTC calendar months.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Seat, active project, and API request usage against current effective plan limits, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /v1/billing/plan-changes:
+    post:
+      tags: [Billing]
+      operationId: requestBillingPlanChange
+      summary: Request a plan change
+      description: Owner only. Paid checkout, upgrades, downgrades, and Free cancellation are processed by Stripe; plan limits change only after verified webhook events.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [planId]
+              properties: { planId: { type: string, format: uuid } }
+      responses:
+        '200': { description: Plan change accepted or scheduled, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '201':
+          description: Stripe checkout session created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checkoutUrl, planChange]
+                properties:
+                  checkoutUrl: { type: string, format: uri }
+                  planChange: { type: string, const: checkout }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /v1/billing/cancel:
+    post:
+      tags: [Billing]
+      operationId: cancelBillingSubscription
+      summary: Schedule cancellation at period end
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Cancellation scheduled, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /v1/billing/cancellation:
+    delete:
+      tags: [Billing]
+      operationId: reverseBillingCancellation
+      summary: Reverse a scheduled cancellation
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Cancellation reversed, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /v1/billing/invoices:
+    get:
+      tags: [Billing]
+      operationId: listBillingInvoices
+      summary: List Stripe invoice history
+      description: Owner only. Cursor-paginated Stripe invoice history. The Stripe list API provides hasMore/nextCursor, not a total record or page count. Invoice URLs are provided by Stripe; payment details and card data are not returned.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: startingAfter, in: query, schema: { type: string, pattern: '^in_[A-Za-z0-9]+$' } }
+      responses:
+        '200':
+          description: Stripe invoice page with cursor metadata and no total count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, hasMore, nextCursor]
+                properties:
+                  items: { type: array, items: { type: object, additionalProperties: true } }
+                  hasMore: { type: boolean }
+                  nextCursor: { type: [string, 'null'] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /v1/billing/webhooks/stripe:
+    post:
+      tags: [Billing]
+      operationId: receiveStripeWebhook
+      summary: Receive a signed Stripe event
+      description: Public to Stripe; raw payload signature is verified and event processing is idempotent. Subscription state and plan changes are committed transactionally.
+      security: []
+      parameters:
+        - { name: stripe-signature, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: Event processed or already processed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [received]
+                properties:
+                  received: { type: boolean }
+                  duplicate: { type: boolean }
+        '400': { description: Missing or invalid Stripe signature }
+        '503': { description: Stripe webhook is not configured }
+  /v1/analytics/summary:
+    get:
+      tags: [Analytics]
+      operationId: getAdvancedAnalyticsSummary
+      summary: Read advanced analytics summary
+      description: Authenticated organization member. Requires the ADVANCED_ANALYTICS plan entitlement; unavailable plans receive actionable upgrade details.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200': { description: Analytics summary, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Entitlement is not available on the effective plan }
+  /v1/audit-logs:
+    get:
+      tags: [Audit log]
+      operationId: listAuditEvents
+      summary: List organization audit events
+      description: Owner and Admin only. Results are always scoped to the authenticated organization. Filters support event action, target type, actor name/email, and date bounds.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 10000, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: action, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: targetType, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: actor, in: query, schema: { type: string, maxLength: 100 } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        '200': { description: Current organization audit events and page total, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1429,8 +1616,8 @@ components:
     Page:
       name: page
       in: query
-      description: Positive one-based page number.
-      schema: { type: integer, minimum: 1, default: 1 }
+      description: Positive one-based page number, maximum 10000.
+      schema: { type: integer, minimum: 1, maximum: 10000, default: 1 }
     PageSize:
       name: pageSize
       in: query
@@ -1642,8 +1829,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/Pagination'
         - type: object
-          required: [items]
+          required: [items, pendingCount]
           properties:
+            pendingCount: { type: integer, description: Count of pending invitations that have not expired. }
             items:
               type: array
               items: { $ref: '#/components/schemas/Invitation' }

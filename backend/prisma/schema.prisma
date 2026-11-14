@@ -233,6 +233,7 @@ model Subscription {
   status               SubscriptionStatus @default(ACTIVE)
   billingCycle         BillingCycle       @default(MONTHLY) @map("billing_cycle")
   renewsAt             DateTime?          @map("renews_at") @db.Timestamptz(6)
+  graceEndsAt          DateTime?          @map("grace_ends_at") @db.Timestamptz(6)
   stripeCustomerId     String?            @unique @map("stripe_customer_id")
   stripeSubscriptionId String?            @unique @map("stripe_subscription_id")
   createdAt            DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -242,6 +243,15 @@ model Subscription {
 
   @@index([planId, status])
   @@map("subscriptions")
+}
+
+model StripeWebhookEvent {
+  id          String   @id
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@map("stripe_webhook_events")
 }
 
 model UsageCounter {

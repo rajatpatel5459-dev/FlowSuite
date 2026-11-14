@@ -19,6 +19,7 @@ export const APPLICATION_TABLES = [
   'audit_logs',
   'refresh_sessions',
   'password_reset_tokens',
+  'stripe_webhook_events',
 ] as const
 
 function assertValidSnapshot(snapshot: DatabaseFreshnessSnapshot): void {

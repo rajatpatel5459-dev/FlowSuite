@@ -15,6 +15,7 @@ import {
   uuid,
   withOrganizationLock,
 } from '../common.js'
+import { effectivePlan, nextPlanForLimit } from '../billing/limits.js'
 
 const managers = [MembershipRole.OWNER, MembershipRole.ADMIN, MembershipRole.MANAGER]
 const editable = [MembershipRole.OWNER, MembershipRole.ADMIN, MembershipRole.MANAGER]
@@ -55,15 +56,23 @@ async function assertProjectCapacity(
 ): Promise<void> {
   const subscription = await transaction.subscription.findUnique({
     where: { organizationId },
-    include: { plan: { select: { projectLimit: true } } },
+    include: { plan: true },
   })
   if (!subscription) fail(503, 'SUBSCRIPTION_NOT_CONFIGURED', 'Organization plan is not configured')
-  if (subscription.plan.projectLimit === null) return
+  const plan = await effectivePlan(transaction, subscription)
+  if (plan.projectLimit === null) return
   const activeProjects = await transaction.project.count({
     where: { organizationId, status: ProjectStatus.ACTIVE },
   })
-  if (activeProjects >= subscription.plan.projectLimit) {
-    fail(409, 'PROJECT_LIMIT_REACHED', 'The organization has reached its active project limit')
+  if (activeProjects >= plan.projectLimit) {
+    const upgradePlan = await nextPlanForLimit(transaction, 'projects', plan.projectLimit)
+    const guidance = upgradePlan ? ` Upgrade to ${upgradePlan} to create more projects.` : ''
+    fail(
+      409,
+      'PROJECT_LIMIT_REACHED',
+      `The ${plan.name} plan's active project limit has been reached (${activeProjects}/${plan.projectLimit}).${guidance}`,
+      { currentPlan: plan.name, usage: activeProjects, limit: plan.projectLimit, ...(upgradePlan ? { upgradePlan } : {}) },
+    )
   }
 }
 
@@ -74,7 +83,23 @@ export function createProjectsRouter(database: PrismaClient = prisma): Router {
   router.get('/', async (request, response) => {
     const actor = context(response)
     const { page, pageSize, skip } = pagination(request)
-    const where = visibleProjectWhere(actor.organizationId, actor.membershipId, actor.role)
+    const visibleWhere = visibleProjectWhere(actor.organizationId, actor.membershipId, actor.role)
+    const rawQuery = request.query.q
+    if (rawQuery !== undefined && (typeof rawQuery !== 'string' || rawQuery.trim().length > 200)) {
+      fail(400, 'INVALID_INPUT', 'q must be a string of at most 200 characters')
+    }
+    const query = typeof rawQuery === 'string' ? rawQuery.trim() : ''
+    if (request.query.status !== undefined && !Object.values(ProjectStatus).includes(request.query.status as ProjectStatus)) {
+      fail(400, 'INVALID_INPUT', 'status has an invalid value')
+    }
+    const where: Prisma.ProjectWhereInput = {
+      ...visibleWhere,
+      ...(request.query.status ? { status: request.query.status as ProjectStatus } : {}),
+      ...(query ? { AND: [{ OR: [
+        { name: { contains: query, mode: Prisma.QueryMode.insensitive } },
+        { description: { contains: query, mode: Prisma.QueryMode.insensitive } },
+      ] }] } : {}),
+    }
     const [items, total] = await Promise.all([
       database.project.findMany({
         where,

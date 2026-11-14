@@ -4,7 +4,7 @@
 **Project:** FlowSuite  
 **Testing Date:** 12 November 2026  
 **Environment:** Local Docker Compose  
-**Status:** Manual acceptance checks completed for tested scenarios
+**Status:** Historical manual checks completed for the selected scenarios recorded below. This is not a complete Phase 4 acceptance walkthrough; current remaining manual steps are tracked in [PHASE-4-ACCEPTANCE-WALKTHROUGH.md](./PHASE-4-ACCEPTANCE-WALKTHROUGH.md).
 
 ---
 
@@ -155,7 +155,7 @@ The backend integration test suite was executed after adding project-role and cr
 | Check | Result | Status |
 |---|---:|---|
 | Backend test files | 8 passed | PASS |
-| Backend tests | 65 passed, 0 failed, 0 skipped | PASS |
+| Backend tests | 67 passed, 0 failed, 0 skipped | PASS |
 | Statement coverage | 79.97% | PASS |
 | Branch coverage | 70.49% | PASS |
 | Function coverage | 88.35% | PASS |
@@ -220,11 +220,12 @@ A second organization was registered and used for manual tenant-isolation verifi
 | Foreign task GET test | Passed | PASS |
 | Foreign task PATCH test | Passed | PASS |
 | Project tenant-isolation tests | Passed | PASS |
-| Customer tenant-isolation tests | Passed | PASS |
+| Customer tenant-isolation tests (GET/PATCH) | Passed | PASS |
+| Foreign customer Archive isolation test | Passed (404) | PASS |
 
 **Updated Tenant Isolation Result:** Manual list-visibility checks and automated cross-organization authorization tests passed.
 
-**Note:** These results cover the scenarios listed above, not every possible API endpoint.
+**Note:** Foreign customer GET, PATCH and Archive requests are covered by the module integration tests and return 404. These results cover the scenarios listed above, not every possible API endpoint.
 
 ---
 

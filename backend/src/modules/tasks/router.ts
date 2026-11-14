@@ -86,6 +86,18 @@ export function createTasksRouter(database: PrismaClient = prisma): Router {
     const where: Prisma.TaskWhereInput = { ...taskScope(actor) }
     if (request.query.projectId !== undefined) where.projectId = uuid(request.query.projectId, 'projectId')
     if (request.query.status !== undefined) where.status = enumValue(request.query.status, Object.values(TaskStatus), 'status')
+    const rawQuery = request.query.q
+    if (rawQuery !== undefined && (typeof rawQuery !== 'string' || rawQuery.trim().length > 200)) {
+      fail(400, 'INVALID_INPUT', 'q must be a string of at most 200 characters')
+    }
+    const query = typeof rawQuery === 'string' ? rawQuery.trim() : ''
+    if (query) {
+      where.AND = [{ OR: [
+        { title: { contains: query, mode: Prisma.QueryMode.insensitive } },
+        { project: { name: { contains: query, mode: Prisma.QueryMode.insensitive } } },
+        { assignee: { user: { name: { contains: query, mode: Prisma.QueryMode.insensitive } } } },
+      ] }]
+    }
     const [items, total] = await Promise.all([
       database.task.findMany({
         where,

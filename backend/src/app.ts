@@ -1,15 +1,24 @@
 import express from 'express'
 import { createAuthRouter } from './auth/router.js'
 import { createCustomersRouter } from './modules/customers/router.js'
+import { createAuditLogRouter } from './modules/audit/router.js'
 import { createDashboardRouter } from './modules/dashboard/router.js'
+import { createBillingRouter, createEntitlementRouter } from './modules/billing/router.js'
+import { createStripeWebhookRouter } from './modules/billing/webhook.js'
 import { createOrganizationsRouter } from './modules/organizations/router.js'
 import { createProjectsRouter } from './modules/projects/router.js'
 import { createTasksRouter } from './modules/tasks/router.js'
+import { createApiUsageMiddleware } from './middleware/api-usage.js'
 
 export const app = express()
 
+app.use('/v1/billing/webhooks/stripe', express.raw({ type: 'application/json', limit: '1mb' }), createStripeWebhookRouter())
 app.use(express.json({ limit: '16kb' }))
 app.use('/v1/auth', createAuthRouter())
+app.use('/v1', createApiUsageMiddleware())
+app.use('/v1/billing', createBillingRouter())
+app.use('/v1/audit-logs', createAuditLogRouter())
+app.use('/v1/analytics', createEntitlementRouter())
 app.use('/v1', createOrganizationsRouter())
 app.use('/v1', createTasksRouter())
 app.use('/v1/dashboard', createDashboardRouter())
@@ -70,6 +79,10 @@ app.use((error: unknown, request: express.Request, response: express.Response, n
     : 'INTERNAL_ERROR'
   const code = status >= 500 ? 'INTERNAL_ERROR' : errorCode
   const message = status < 500 && error instanceof Error ? error.message : 'An unexpected error occurred'
+  const details = status < 500 && typeof error === 'object' && error !== null && 'details' in error
+    && typeof error.details === 'object' && error.details !== null && !Array.isArray(error.details)
+    ? error.details
+    : undefined
 
   console.error('API request failed', { status, code })
   if (process.env.NODE_ENV === 'development') {
@@ -84,5 +97,5 @@ app.use((error: unknown, request: express.Request, response: express.Response, n
       message: sanitizedErrorMessage(error, request),
     })
   }
-  response.status(status).json({ error: { code, message } })
+  response.status(status).json({ error: { code, message, ...(details ? { details } : {}) } })
 })

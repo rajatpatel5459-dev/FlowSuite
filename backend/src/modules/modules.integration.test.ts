@@ -1,16 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import bcrypt from 'bcrypt'
 import express from 'express'
-import { MembershipRole, MembershipStatus, PrismaClient, TaskStatus } from '@prisma/client'
+import { MembershipRole, MembershipStatus, PrismaClient, TaskStatus, UsageMetric } from '@prisma/client'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import Stripe from 'stripe'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { seedDefaultPlans } from '../../prisma/seed-plans.js'
 import { createOpaqueToken, hashOpaqueToken, signAccessToken } from '../auth/security.js'
 import { createCustomersRouter } from './customers/router.js'
+import { createAuditLogRouter } from './audit/router.js'
 import { createDashboardRouter } from './dashboard/router.js'
+import { createBillingRouter, createEntitlementRouter } from './billing/router.js'
 import { createOrganizationsRouter } from './organizations/router.js'
 import { createProjectsRouter } from './projects/router.js'
 import { createTasksRouter } from './tasks/router.js'
+import { currentBillingPeriod } from './billing/limits.js'
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL
 
@@ -35,6 +39,7 @@ const previousJwtSecret = process.env.JWT_SECRET
 const previousWebOrigin = process.env.WEB_ORIGIN
 const testJwtSecret = 'phase2-integration-test-jwt-secret-at-least-32-bytes'
 let capturedInvitationUrl = ''
+const testStripe = new Stripe('sk_test_modules_integration')
 
 function createTestApp() {
   const app = express()
@@ -42,6 +47,9 @@ function createTestApp() {
   app.use('/v1', createOrganizationsRouter(database, {
     deliverInvitationEmail: async ({ invitationUrl }) => { capturedInvitationUrl = invitationUrl },
   }))
+  app.use('/v1/billing', createBillingRouter(database, () => testStripe))
+  app.use('/v1/analytics', createEntitlementRouter(database))
+  app.use('/v1/audit-logs', createAuditLogRouter(database))
   app.use('/v1', createTasksRouter(database))
   app.use('/v1/dashboard', createDashboardRouter(database))
   app.use('/v1/projects', createProjectsRouter(database))
@@ -118,6 +126,75 @@ integration('Phase 2 tenant APIs', () => {
     else process.env.WEB_ORIGIN = previousWebOrigin
   })
 
+  it('restricts audit history to Owner/Admin and filters paginated results within the active organization', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const admin = await createMember(owner.organization.id, MembershipRole.ADMIN)
+    const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
+    const member = await createMember(owner.organization.id, MembershipRole.MEMBER)
+    const now = Date.now()
+    const records = [
+      { action: 'PROJECT_CREATED', targetType: 'Project', targetId: 'project-first', createdAt: new Date(now - 2_000) },
+      { action: 'PROJECT_CREATED', targetType: 'Project', targetId: 'project-second', createdAt: new Date(now - 1_000) },
+      { action: 'CUSTOMER_CREATED', targetType: 'Customer', targetId: 'customer-first', createdAt: new Date(now) },
+    ]
+    for (const record of records) {
+      await database.auditLog.create({
+        data: {
+          organizationId: owner.organization.id,
+          organizationName: owner.organization.name,
+          actorMembershipId: owner.membership.id,
+          actorUserId: owner.user.id,
+          actorName: owner.user.name,
+          actorEmail: owner.user.email,
+          actorRole: MembershipRole.OWNER,
+          ...record,
+          metadata: { source: 'integration-test' },
+        },
+      })
+    }
+    await database.auditLog.create({
+      data: {
+        organizationId: otherOwner.organization.id,
+        organizationName: otherOwner.organization.name,
+        actorMembershipId: otherOwner.membership.id,
+        actorUserId: otherOwner.user.id,
+        actorName: otherOwner.user.name,
+        actorEmail: otherOwner.user.email,
+        actorRole: MembershipRole.OWNER,
+        action: 'PROJECT_CREATED',
+        targetType: 'Project',
+        targetId: 'foreign-project',
+      },
+    })
+
+    const page = await request(app).get('/v1/audit-logs?action=PROJECT_CREATED&targetType=Project&pageSize=1')
+      .set('Authorization', admin.authorization).expect(200)
+    expect(page.body).toMatchObject({ page: 1, pageSize: 1, total: 2 })
+    expect(page.body.items).toHaveLength(1)
+    expect(page.body.items[0]).toMatchObject({
+      action: 'PROJECT_CREATED',
+      targetId: 'project-second',
+      actorName: owner.user.name,
+      actorRole: MembershipRole.OWNER,
+      metadata: { source: 'integration-test' },
+    })
+
+    const secondPage = await request(app).get('/v1/audit-logs?action=PROJECT_CREATED&targetType=Project&page=2&pageSize=1')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(secondPage.body.items[0].targetId).toBe('project-first')
+
+    await request(app).get('/v1/audit-logs').set('Authorization', manager.authorization).expect(403)
+    await request(app).get('/v1/audit-logs').set('Authorization', member.authorization).expect(403)
+    await request(app).get('/v1/audit-logs').expect(401)
+    const foreignActorFilter = await request(app).get(`/v1/audit-logs?actor=${encodeURIComponent(otherOwner.user.email)}`)
+      .set('Authorization', owner.authorization).expect(200)
+    expect(foreignActorFilter.body).toMatchObject({ total: 0, items: [] })
+    await request(app).get('/v1/audit-logs?from=not-a-date').set('Authorization', owner.authorization).expect(400)
+    await request(app).get('/v1/audit-logs?to=2026-01-01&from=2026-02-01')
+      .set('Authorization', owner.authorization).expect(400)
+  })
+
   it('scopes project reads and writes to the authenticated organization and enforces project roles', async () => {
     const owner = await createActor()
     const otherOwner = await createActor()
@@ -126,6 +203,8 @@ integration('Phase 2 tenant APIs', () => {
     await request(app).get(`/v1/projects/${foreignProject.id}`).set('Authorization', owner.authorization).expect(404)
     await request(app).patch(`/v1/projects/${foreignProject.id}`)
       .set('Authorization', owner.authorization).send({ name: 'Cross tenant' }).expect(404)
+    await request(app).post(`/v1/projects/${foreignProject.id}/archive`)
+      .set('Authorization', owner.authorization).expect(404)
 
     const member = await createMember(owner.organization.id)
     await request(app).post('/v1/projects').set('Authorization', member.authorization)
@@ -142,7 +221,9 @@ integration('Phase 2 tenant APIs', () => {
     const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
     const member = await createMember(owner.organization.id, MembershipRole.MEMBER)
     const ownProject = await createProject(owner.organization.id)
-    const foreignProject = await createProject(otherOwner.organization.id)
+    const adminForeignProject = await createProject(otherOwner.organization.id)
+    const managerForeignProject = await createProject(otherOwner.organization.id)
+    const memberForeignProject = await createProject(otherOwner.organization.id)
 
     await request(app).get('/v1/projects/' + ownProject.id).set('Authorization', admin.authorization).expect(200)
     await request(app).patch('/v1/projects/' + ownProject.id).set('Authorization', admin.authorization).send({ name: 'Updated by Admin' }).expect(200)
@@ -153,7 +234,7 @@ integration('Phase 2 tenant APIs', () => {
     await request(app).patch('/v1/projects/' + managerProject.id).set('Authorization', manager.authorization).send({ name: 'Updated by Manager' }).expect(200)
     await request(app).post('/v1/projects/' + managerProject.id + '/archive').set('Authorization', manager.authorization).expect(200)
 
-    for (const actor of [admin, manager]) {
+    for (const [actor, foreignProject] of [[admin, adminForeignProject], [manager, managerForeignProject]] as const) {
       await request(app).get('/v1/projects/' + foreignProject.id).set('Authorization', actor.authorization).expect(404)
       await request(app).patch('/v1/projects/' + foreignProject.id).set('Authorization', actor.authorization).send({ name: 'Cross-tenant update' }).expect(404)
       await request(app).post('/v1/projects/' + foreignProject.id + '/archive').set('Authorization', actor.authorization).expect(404)
@@ -163,7 +244,125 @@ integration('Phase 2 tenant APIs', () => {
     await request(app).post('/v1/projects/' + managerProject.id + '/archive').set('Authorization', member.authorization).expect(403)
     await request(app).patch('/v1/projects/' + ownProject.id).set('Authorization', member.authorization).send({ name: 'Member update attempt' }).expect(403)
     await request(app).put('/v1/projects/' + ownProject.id + '/members').set('Authorization', member.authorization).send({ membershipIds: [] }).expect(403)
-    await request(app).get('/v1/projects/' + foreignProject.id).set('Authorization', member.authorization).expect(404)
+    await request(app).get('/v1/projects/' + memberForeignProject.id).set('Authorization', member.authorization).expect(404)
+  })
+
+  it('scopes project, task, and customer collection lists to the active organization and Member visibility', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const admin = await createMember(owner.organization.id, MembershipRole.ADMIN)
+    const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
+    const member = await createMember(owner.organization.id, MembershipRole.MEMBER)
+    const assignedProject = await createProject(owner.organization.id)
+    const taskProject = await createProject(owner.organization.id)
+    const hiddenProject = await createProject(owner.organization.id)
+    const foreignProject = await createProject(otherOwner.organization.id)
+    await database.projectAssignment.create({
+      data: { organizationId: owner.organization.id, projectId: assignedProject.id, membershipId: member.membership.id },
+    })
+    const assignedTask = await database.task.create({
+      data: {
+        organizationId: owner.organization.id,
+        projectId: taskProject.id,
+        assigneeMembershipId: member.membership.id,
+        title: 'Organization A assigned task',
+      },
+    })
+    const unassignedTask = await database.task.create({
+      data: { organizationId: owner.organization.id, projectId: hiddenProject.id, title: 'Organization A unassigned task' },
+    })
+    const foreignTask = await database.task.create({
+      data: { organizationId: otherOwner.organization.id, projectId: foreignProject.id, title: 'Organization B task' },
+    })
+    const customer = await database.customer.create({ data: { organizationId: owner.organization.id, name: 'Organization A customer' } })
+    const foreignCustomer = await database.customer.create({
+      data: { organizationId: otherOwner.organization.id, name: 'Organization B customer' },
+    })
+
+    const managers = [owner, admin, manager]
+    for (const actor of managers) {
+      const projects = await request(app).get('/v1/projects').set('Authorization', actor.authorization).expect(200)
+      expect(projects.body.items.map((item: { id: string }) => item.id).sort()).toEqual(
+        [assignedProject.id, taskProject.id, hiddenProject.id].sort(),
+      )
+      const tasks = await request(app).get('/v1/tasks').set('Authorization', actor.authorization).expect(200)
+      expect(tasks.body.items.map((item: { id: string }) => item.id).sort()).toEqual(
+        [assignedTask.id, unassignedTask.id].sort(),
+      )
+      expect(projects.body.items.map((item: { id: string }) => item.id)).not.toContain(foreignProject.id)
+      expect(tasks.body.items.map((item: { id: string }) => item.id)).not.toContain(foreignTask.id)
+    }
+
+    const memberProjects = await request(app).get('/v1/projects').set('Authorization', member.authorization).expect(200)
+    expect(memberProjects.body.items.map((item: { id: string }) => item.id).sort())
+      .toEqual([assignedProject.id, taskProject.id].sort())
+    const memberTasks = await request(app).get('/v1/tasks').set('Authorization', member.authorization).expect(200)
+    expect(memberTasks.body.items.map((item: { id: string }) => item.id)).toEqual([assignedTask.id])
+    expect(memberTasks.body.items.map((item: { id: string }) => item.id)).not.toContain(foreignTask.id)
+
+    const customers = await request(app).get('/v1/customers').set('Authorization', owner.authorization).expect(200)
+    expect(customers.body.items.map((item: { id: string }) => item.id)).toEqual([customer.id])
+    expect(customers.body.items.map((item: { id: string }) => item.id)).not.toContain(foreignCustomer.id)
+    await request(app).get('/v1/customers').set('Authorization', member.authorization).expect(403)
+  })
+
+  it('filters and paginates project, task, and customer lists within tenant scope and stable ordering', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const olderProject = await createProject(owner.organization.id)
+    const newerProject = await createProject(owner.organization.id)
+    const foreignProject = await createProject(otherOwner.organization.id)
+    const oldDate = new Date('2025-01-01T00:00:00.000Z')
+    const newDate = new Date('2025-02-01T00:00:00.000Z')
+    await database.project.update({ where: { id_organizationId: { id: olderProject.id, organizationId: owner.organization.id } }, data: { name: 'Pagination Launch Alpha', updatedAt: oldDate } })
+    await database.project.update({ where: { id_organizationId: { id: newerProject.id, organizationId: owner.organization.id } }, data: { name: 'Pagination Launch Beta', updatedAt: newDate } })
+    await database.project.update({ where: { id_organizationId: { id: foreignProject.id, organizationId: otherOwner.organization.id } }, data: { name: 'Pagination Launch Foreign' } })
+    const projectPage = await request(app).get('/v1/projects?q=Pagination%20Launch&status=ACTIVE&page=1&pageSize=1')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(projectPage.body).toMatchObject({ page: 1, pageSize: 1, total: 2 })
+    expect(projectPage.body.items.map((item: { id: string }) => item.id)).toEqual([newerProject.id])
+    const lastProjectPage = await request(app).get('/v1/projects?q=Pagination%20Launch&status=ACTIVE&page=2&pageSize=1')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(lastProjectPage.body.items.map((item: { id: string }) => item.id)).toEqual([olderProject.id])
+    await request(app).get('/v1/projects?page=10001').set('Authorization', owner.authorization).expect(400)
+
+    const oldTask = await database.task.create({ data: { organizationId: owner.organization.id, projectId: olderProject.id, title: 'Needle task older', status: TaskStatus.TODO, updatedAt: oldDate } })
+    const newTask = await database.task.create({ data: { organizationId: owner.organization.id, projectId: newerProject.id, title: 'Needle task newer', status: TaskStatus.TODO, updatedAt: newDate } })
+    await database.task.create({ data: { organizationId: otherOwner.organization.id, projectId: foreignProject.id, title: 'Needle task foreign', status: TaskStatus.TODO } })
+    const taskPage = await request(app).get('/v1/tasks?q=Needle&status=TODO&page=1&pageSize=1')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(taskPage.body).toMatchObject({ page: 1, pageSize: 1, total: 2 })
+    expect(taskPage.body.items.map((item: { id: string }) => item.id)).toEqual([newTask.id])
+    const lastTaskPage = await request(app).get('/v1/tasks?q=Needle&status=TODO&page=2&pageSize=1')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(lastTaskPage.body.items.map((item: { id: string }) => item.id)).toEqual([oldTask.id])
+    const projectNameSearch = await request(app).get('/v1/tasks?q=Launch%20Alpha')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(projectNameSearch.body.items.map((item: { id: string }) => item.id)).toContain(oldTask.id)
+    const assignedActor = await createMember(owner.organization.id)
+    const assignedTask = await database.task.create({
+      data: { organizationId: owner.organization.id, projectId: newerProject.id, assigneeMembershipId: assignedActor.membership.id, title: 'Different task title' },
+    })
+    const assigneeSearch = await request(app).get(`/v1/tasks?q=${encodeURIComponent(assignedActor.user.name)}`)
+      .set('Authorization', owner.authorization).expect(200)
+    expect(assigneeSearch.body.items.map((item: { id: string }) => item.id)).toContain(assignedTask.id)
+
+    const phoneMatch = await database.customer.create({ data: { organizationId: owner.organization.id, name: 'Phone lookup', phone: '555-0199' } })
+    await database.customer.create({ data: { organizationId: otherOwner.organization.id, name: 'Foreign phone lookup', phone: '555-0199' } })
+    const customerPage = await request(app).get('/v1/customers?q=555-0199&includeArchived=true&page=1&pageSize=1')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(customerPage.body).toMatchObject({ page: 1, pageSize: 1, total: 1 })
+    expect(customerPage.body.items.map((item: { id: string }) => item.id)).toEqual([phoneMatch.id])
+  })
+
+  it('hides a foreign organization project from the nested task-list route', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const foreignProject = await createProject(otherOwner.organization.id)
+
+    await request(app).get(`/v1/projects/${foreignProject.id}/tasks`)
+      .set('Authorization', owner.authorization)
+      .expect(404)
   })
 
   it('allows Admin and Manager to create organization projects', async () => {
@@ -253,6 +452,62 @@ integration('Phase 2 tenant APIs', () => {
     expect(ownerDashboard.body.projectSummary).toMatchObject([{ id: project.id, taskCount: 2 }])
   })
 
+  it('scopes dashboard metrics, projects, and activity to the authenticated organization', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const project = await createProject(owner.organization.id)
+    const foreignProject = await createProject(otherOwner.organization.id)
+    await database.task.create({
+      data: { organizationId: owner.organization.id, projectId: project.id, title: 'Organization A task', status: TaskStatus.TODO },
+    })
+    await database.task.create({
+      data: {
+        organizationId: otherOwner.organization.id,
+        projectId: foreignProject.id,
+        title: 'Organization B task',
+        status: TaskStatus.DONE,
+      },
+    })
+    await database.customer.create({ data: { organizationId: owner.organization.id, name: 'Organization A customer' } })
+    await database.customer.create({ data: { organizationId: otherOwner.organization.id, name: 'Organization B customer' } })
+    await database.auditLog.create({
+      data: {
+        organizationId: owner.organization.id,
+        organizationName: owner.organization.name,
+        actorMembershipId: owner.membership.id,
+        actorUserId: owner.user.id,
+        actorName: owner.user.name,
+        actorEmail: owner.user.email,
+        actorRole: MembershipRole.OWNER,
+        action: 'ORG_A_DASHBOARD_ACTIVITY',
+        targetType: 'Project',
+        targetId: project.id,
+      },
+    })
+    await database.auditLog.create({
+      data: {
+        organizationId: otherOwner.organization.id,
+        organizationName: otherOwner.organization.name,
+        actorMembershipId: otherOwner.membership.id,
+        actorUserId: otherOwner.user.id,
+        actorName: otherOwner.user.name,
+        actorEmail: otherOwner.user.email,
+        actorRole: MembershipRole.OWNER,
+        action: 'ORG_B_DASHBOARD_ACTIVITY',
+        targetType: 'Project',
+        targetId: foreignProject.id,
+      },
+    })
+
+    const dashboard = await request(app).get('/v1/dashboard').set('Authorization', owner.authorization).expect(200)
+    expect(dashboard.body.metrics).toMatchObject({ activeProjects: 1, activeCustomers: 1 })
+    expect(dashboard.body.metrics.tasks).toMatchObject({ TODO: 1, DONE: 0 })
+    expect(dashboard.body.projectSummary.map((item: { id: string }) => item.id)).toEqual([project.id])
+    expect(dashboard.body.projectSummary.map((item: { id: string }) => item.id)).not.toContain(foreignProject.id)
+    expect(dashboard.body.recentActivity.map((item: { action: string }) => item.action))
+      .toEqual(['ORG_A_DASHBOARD_ACTIVITY'])
+  })
+
   it('enforces Owner/Manager task creation and prevents Admin assignment', async () => {
     const owner = await createActor()
     const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
@@ -275,15 +530,27 @@ integration('Phase 2 tenant APIs', () => {
   it('prevents cross-organization customer access and denies Member customer management', async () => {
     const owner = await createActor()
     const otherOwner = await createActor()
+    const admin = await createMember(owner.organization.id, MembershipRole.ADMIN)
+    const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
     const member = await createMember(owner.organization.id)
     const customer = await database.customer.create({
       data: { organizationId: otherOwner.organization.id, name: 'Foreign customer' },
     })
 
-    await request(app).get(`/v1/customers/${customer.id}`).set('Authorization', owner.authorization).expect(404)
-    await request(app).patch(`/v1/customers/${customer.id}`)
-      .set('Authorization', owner.authorization).send({ name: 'Changed' }).expect(404)
+    for (const actor of [owner, admin, manager]) {
+      await request(app).get(`/v1/customers/${customer.id}`).set('Authorization', actor.authorization).expect(404)
+      await request(app).patch(`/v1/customers/${customer.id}`)
+        .set('Authorization', actor.authorization).send({ name: 'Changed' }).expect(404)
+      await request(app).post(`/v1/customers/${customer.id}/archive`)
+        .set('Authorization', actor.authorization).expect(404)
+    }
+
     await request(app).get('/v1/customers').set('Authorization', member.authorization).expect(403)
+    await request(app).get(`/v1/customers/${customer.id}`).set('Authorization', member.authorization).expect(403)
+    await request(app).patch(`/v1/customers/${customer.id}`)
+      .set('Authorization', member.authorization).send({ name: 'Changed' }).expect(403)
+    await request(app).post(`/v1/customers/${customer.id}/archive`)
+      .set('Authorization', member.authorization).expect(403)
   })
 
   it('validates customer requests and returns not-found for malformed or foreign resource identifiers', async () => {
@@ -395,21 +662,29 @@ integration('Phase 2 tenant APIs', () => {
 
   it('prevents cross-organization task access and updates', async () => {
     const owner = await createActor()
+    const admin = await createMember(owner.organization.id, MembershipRole.ADMIN)
+    const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
+    const member = await createMember(owner.organization.id)
     const otherOwner = await createActor()
+    const foreignAssignee = await createMember(otherOwner.organization.id)
     const foreignProject = await createProject(otherOwner.organization.id)
     const foreignTask = await database.task.create({
       data: {
         organizationId: otherOwner.organization.id,
         projectId: foreignProject.id,
+        assigneeMembershipId: foreignAssignee.membership.id,
         title: 'Foreign task',
       },
     })
+    expect(foreignTask.assigneeMembershipId).not.toBe(member.membership.id)
 
-    await request(app).get('/v1/tasks/' + foreignTask.id)
-      .set('Authorization', owner.authorization).expect(404)
-    await request(app).patch('/v1/tasks/' + foreignTask.id)
-      .set('Authorization', owner.authorization)
-      .send({ title: 'Cross-tenant update' }).expect(404)
+    for (const actor of [owner, admin, manager, member]) {
+      await request(app).get('/v1/tasks/' + foreignTask.id)
+        .set('Authorization', actor.authorization).expect(404)
+      await request(app).patch('/v1/tasks/' + foreignTask.id)
+        .set('Authorization', actor.authorization)
+        .send({ status: TaskStatus.DONE }).expect(404)
+    }
   })
 
   it('counts pending invitations toward seats and atomically accepts a new account with its invited role', async () => {
@@ -438,6 +713,39 @@ integration('Phase 2 tenant APIs', () => {
     expect(await database.invitation.findUnique({ where: { id: first.body.invitation.id } }))
       .toMatchObject({ status: 'ACCEPTED' })
     expect(first.body.invitation.status).toBe('PENDING')
+  })
+
+  it('rejects acceptance of an expired invitation without creating an organization membership', async () => {
+    const owner = await createActor()
+    const invitedEmail = `expired-invite-${randomUUID()}@example.test`
+    const token = createOpaqueToken()
+    await database.invitation.create({
+      data: {
+        organizationId: owner.organization.id,
+        inviterMembershipId: owner.membership.id,
+        email: invitedEmail,
+        role: MembershipRole.MEMBER,
+        tokenHash: hashOpaqueToken(token),
+        expiresAt: new Date(Date.now() - 1_000),
+      },
+    })
+    const membershipsBefore = await database.membership.count({
+      where: { organizationId: owner.organization.id },
+    })
+
+    const response = await request(app).post('/v1/invitations/accept').send({
+      token,
+      name: 'Expired Invitee',
+      password: 'VeryStrongPassphrase#2026',
+    }).expect(410)
+
+    expect(response.body.error).toMatchObject({
+      code: 'INVITATION_EXPIRED',
+      message: 'Invitation has expired',
+    })
+    await expect(database.membership.count({
+      where: { organizationId: owner.organization.id },
+    })).resolves.toBe(membershipsBefore)
   })
 
   it('rejects inviting an existing organization member without creating another invitation or membership', async () => {
@@ -498,6 +806,55 @@ integration('Phase 2 tenant APIs', () => {
     await expect(database.invitation.count({
       where: { organizationId: owner.organization.id, email, status: 'PENDING' },
     })).resolves.toBe(1)
+  })
+
+  it('serializes concurrent invitations competing for the final organization seat', async () => {
+    const owner = await createActor()
+    await createMember(owner.organization.id)
+    const plan = await database.plan.findUniqueOrThrow({ where: { name: 'Free' } })
+    const activeMembershipsBefore = await database.membership.count({
+      where: { organizationId: owner.organization.id, status: MembershipStatus.ACTIVE },
+    })
+    const pendingInvitationsBefore = await database.invitation.count({
+      where: {
+        organizationId: owner.organization.id,
+        status: 'PENDING',
+        expiresAt: { gt: new Date() },
+      },
+    })
+    expect(plan.seatLimit - activeMembershipsBefore - pendingInvitationsBefore).toBe(1)
+
+    const emails = [
+      `last-seat-a-${randomUUID()}@example.test`,
+      `last-seat-b-${randomUUID()}@example.test`,
+    ]
+    const responses = await Promise.all(emails.map((email) =>
+      request(app).post('/v1/organization/invitations')
+        .set('Authorization', owner.authorization)
+        .send({ email, role: MembershipRole.MEMBER }),
+    ))
+
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 409])
+    const rejected = responses.find((response) => response.status === 409)
+    expect(rejected?.body.error).toMatchObject({ code: 'SEAT_LIMIT_REACHED' })
+    expect(rejected?.body.error.message).toContain(`${plan.seatLimit}/${plan.seatLimit}`)
+
+    const pendingInvitations = await database.invitation.findMany({
+      where: {
+        organizationId: owner.organization.id,
+        status: 'PENDING',
+        expiresAt: { gt: new Date() },
+      },
+      select: { email: true },
+    })
+    expect(pendingInvitations).toHaveLength(1)
+    expect(emails).toContain(pendingInvitations[0]?.email)
+
+    const activeMembershipsAfter = await database.membership.count({
+      where: { organizationId: owner.organization.id, status: MembershipStatus.ACTIVE },
+    })
+    expect(activeMembershipsAfter).toBe(activeMembershipsBefore)
+    expect(activeMembershipsAfter + pendingInvitations.length).toBe(plan.seatLimit)
   })
 
   it('allows another organization to invite the same normalized email independently', async () => {
@@ -808,6 +1165,184 @@ integration('Phase 2 tenant APIs', () => {
       .expect(404)
     await expect(database.membership.findUnique({ where: { id: foreignMember.membership.id } }))
       .resolves.toMatchObject({ organizationId: otherOwner.organization.id, role: MembershipRole.MEMBER })
+  })
+
+  it('scopes member, assignable-member, and invitation directories to the active organization', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const admin = await createMember(owner.organization.id, MembershipRole.ADMIN)
+    const manager = await createMember(owner.organization.id, MembershipRole.MANAGER)
+    const member = await createMember(owner.organization.id, MembershipRole.MEMBER)
+    const foreignMember = await createMember(otherOwner.organization.id)
+    const starter = await database.plan.findUniqueOrThrow({ where: { name: 'Starter' } })
+    await database.subscription.update({
+      where: { organizationId: owner.organization.id },
+      data: { planId: starter.id },
+    })
+    const ownInviteEmail = `directory-a-${randomUUID()}@example.test`
+    const foreignInviteEmail = `directory-b-${randomUUID()}@example.test`
+
+    await request(app).post('/v1/organization/invitations')
+      .set('Authorization', owner.authorization).send({ email: ownInviteEmail, role: MembershipRole.MEMBER }).expect(201)
+    await request(app).post('/v1/organization/invitations')
+      .set('Authorization', otherOwner.authorization).send({ email: foreignInviteEmail, role: MembershipRole.MEMBER }).expect(201)
+
+    const expectedMembershipIds = [owner.membership.id, admin.membership.id, manager.membership.id, member.membership.id].sort()
+    for (const actor of [owner, admin]) {
+      const response = await request(app).get('/v1/organization/members?page=2&pageSize=1')
+        .set('Authorization', actor.authorization).expect(200)
+      expect(response.body).toMatchObject({ page: 2, pageSize: 1, total: expectedMembershipIds.length })
+      expect(response.body.items).toHaveLength(1)
+      expect(response.body.items.map((item: { id: string }) => item.id)).not.toContain(foreignMember.membership.id)
+
+      const invitations = await request(app).get('/v1/organization/invitations?page=1&pageSize=1')
+        .set('Authorization', actor.authorization).expect(200)
+      expect(invitations.body).toMatchObject({ page: 1, pageSize: 1, total: 1, pendingCount: 1 })
+      expect(invitations.body.items.map((item: { email: string }) => item.email)).toEqual([ownInviteEmail])
+      expect(invitations.body.items.map((item: { email: string }) => item.email)).not.toContain(foreignInviteEmail)
+    }
+
+    const expectedAssignableIds = expectedMembershipIds
+    for (const actor of [owner, admin, manager]) {
+      const assignable = await request(app).get('/v1/organization/assignable-members')
+        .set('Authorization', actor.authorization).expect(200)
+      expect(assignable.body.items.map((item: { id: string }) => item.id).sort()).toEqual(expectedAssignableIds)
+      expect(assignable.body.items.map((item: { id: string }) => item.id)).not.toContain(foreignMember.membership.id)
+    }
+  })
+
+  it('does not allow an Owner to remove a foreign organization membership', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const foreignMember = await createMember(otherOwner.organization.id)
+
+    await request(app).delete(`/v1/organization/members/${foreignMember.membership.id}`)
+      .set('Authorization', owner.authorization)
+      .expect(404)
+    await expect(database.membership.findUnique({ where: { id: foreignMember.membership.id } }))
+      .resolves.toMatchObject({ organizationId: otherOwner.organization.id, role: MembershipRole.MEMBER })
+  })
+
+  it('rejects assigning a foreign organization member to a local project', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    const localProject = await createProject(owner.organization.id)
+    const foreignMember = await createMember(otherOwner.organization.id)
+
+    const response = await request(app).put(`/v1/projects/${localProject.id}/members`)
+      .set('Authorization', owner.authorization)
+      .send({ membershipIds: [foreignMember.membership.id] })
+      .expect(400)
+    expect(response.body.error).toMatchObject({ code: 'INVALID_INPUT' })
+    await expect(database.projectAssignment.count({
+      where: {
+        organizationId: owner.organization.id,
+        projectId: localProject.id,
+        membershipId: foreignMember.membership.id,
+      },
+    })).resolves.toBe(0)
+  })
+
+  it('scopes billing, invoices, usage, and entitled analytics to the authenticated organization', async () => {
+    const owner = await createActor()
+    const otherOwner = await createActor()
+    await createMember(otherOwner.organization.id)
+    const professional = await database.plan.findUniqueOrThrow({ where: { name: 'Professional' } })
+    const starter = await database.plan.findUniqueOrThrow({ where: { name: 'Starter' } })
+    const stripeCustomerA = `cus_org_a_${randomUUID()}`
+    const stripeCustomerB = `cus_org_b_${randomUUID()}`
+    await database.subscription.update({
+      where: { organizationId: owner.organization.id },
+      data: { planId: professional.id, stripeCustomerId: stripeCustomerA },
+    })
+    await database.subscription.update({
+      where: { organizationId: otherOwner.organization.id },
+      data: { planId: starter.id, stripeCustomerId: stripeCustomerB },
+    })
+
+    const project = await createProject(owner.organization.id)
+    await database.task.create({
+      data: { organizationId: owner.organization.id, projectId: project.id, title: 'Organization A billing task' },
+    })
+    await database.customer.create({ data: { organizationId: owner.organization.id, name: 'Organization A billing customer' } })
+    const foreignProjects = [
+      await createProject(otherOwner.organization.id),
+      await createProject(otherOwner.organization.id),
+    ]
+    for (const foreignProject of foreignProjects) {
+      await database.task.create({
+        data: { organizationId: otherOwner.organization.id, projectId: foreignProject.id, title: 'Organization B billing task' },
+      })
+      await database.customer.create({
+        data: { organizationId: otherOwner.organization.id, name: `Organization B billing customer ${foreignProject.id}` },
+      })
+    }
+    const { start, end } = currentBillingPeriod()
+    await database.usageCounter.create({
+      data: {
+        organizationId: owner.organization.id,
+        metric: UsageMetric.API_REQUESTS,
+        periodStart: start,
+        periodEnd: end,
+        value: 41,
+      },
+    })
+    await database.usageCounter.create({
+      data: {
+        organizationId: otherOwner.organization.id,
+        metric: UsageMetric.API_REQUESTS,
+        periodStart: start,
+        periodEnd: end,
+        value: 917,
+      },
+    })
+
+    const subscription = await request(app).get('/v1/billing/subscription')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(subscription.body.item.plan).toMatchObject({ name: 'Professional', seatLimit: 50 })
+    expect(subscription.body.item.effectivePlan).toMatchObject({ name: 'Professional' })
+
+    const usage = await request(app).get('/v1/billing/usage').set('Authorization', owner.authorization).expect(200)
+    expect(usage.body).toMatchObject({
+      plan: { name: 'Professional' },
+      seats: { used: 1, limit: 50 },
+      projects: { used: 1, limit: null },
+      apiRequests: { used: 41, limit: professional.apiRequestsPerMonth },
+    })
+
+    const invoiceList = vi.spyOn(testStripe.invoices, 'list').mockImplementation(async (params) => ({
+      data: [{
+        id: params.customer === stripeCustomerA ? 'in_org_a' : 'in_org_b',
+        number: null,
+        status: 'paid',
+        currency: 'inr',
+        amount_paid: 4_990,
+        amount_due: 0,
+        created: 1_796_000_000,
+        hosted_invoice_url: null,
+        invoice_pdf: null,
+      } as Stripe.Invoice],
+      has_more: false,
+      object: 'list',
+      url: '/v1/invoices',
+    } as Stripe.ApiList<Stripe.Invoice>))
+    try {
+      const invoices = await request(app).get('/v1/billing/invoices')
+        .set('Authorization', owner.authorization).expect(200)
+      expect(invoices.body.items.map((item: { id: string }) => item.id)).toEqual(['in_org_a'])
+      expect(invoiceList).toHaveBeenCalledWith(expect.objectContaining({ customer: stripeCustomerA }))
+    } finally {
+      invoiceList.mockRestore()
+    }
+
+    const analytics = await request(app).get('/v1/analytics/summary')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(analytics.body).toMatchObject({
+      plan: 'Professional',
+      activeProjects: 1,
+      activeCustomers: 1,
+      tasksByStatus: { TODO: 1 },
+    })
   })
 
   it('preserves current Owner demotion behavior and prevents removing or demoting the last Owner', async () => {

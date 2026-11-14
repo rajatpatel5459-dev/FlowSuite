@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { apiRequest } from '../../services/api/client'
 import type { Customer, ListResponse } from '../../services/api/workspace'
+import PaginationControls from '../../components/PaginationControls'
 
 interface CustomersPageProps {
   accessToken: string
@@ -19,6 +20,9 @@ export default function CustomersPage({ accessToken, role }: CustomersPageProps)
   const [customers, setCustomers] = useState<Customer[]>([])
   const [search, setSearch] = useState('')
   const [showArchived, setShowArchived] = useState(false)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const [total, setTotal] = useState(0)
   const [editing, setEditing] = useState<Customer | null>(null)
   const [selected, setSelected] = useState<Customer | null>(null)
   const [form, setForm] = useState<CustomerForm>(emptyForm)
@@ -28,17 +32,21 @@ export default function CustomersPage({ accessToken, role }: CustomersPageProps)
   const [error, setError] = useState('')
   const canManage = ['OWNER', 'ADMIN', 'MANAGER'].includes(role)
 
-  async function load() {
-    const result = await apiRequest<ListResponse<Customer>>('/v1/customers?pageSize=100&includeArchived=true', accessToken)
-    setCustomers(result.items)
-  }
-
   useEffect(() => {
     let active = true
     async function fetchCustomers() {
+      setLoading(true)
+      setError('')
       try {
-        const result = await apiRequest<ListResponse<Customer>>('/v1/customers?pageSize=100&includeArchived=true', accessToken)
-        if (active) setCustomers(result.items)
+        const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), includeArchived: String(showArchived) })
+        if (search.trim()) query.set('q', search.trim())
+        const result = await apiRequest<ListResponse<Customer>>(`/v1/customers?${query}`, accessToken)
+        if (active) {
+          setCustomers(result.items)
+          setTotal(result.total)
+          const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
+          if (page > lastPage) setPage(lastPage)
+        }
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : 'Unable to load customers.')
       } finally {
@@ -47,12 +55,19 @@ export default function CustomersPage({ accessToken, role }: CustomersPageProps)
     }
     void fetchCustomers()
     return () => { active = false }
-  }, [accessToken])
+  }, [accessToken, page, pageSize, search, showArchived])
 
-  const filtered = useMemo(() => customers.filter((customer) => {
-    const matchesText = `${customer.name} ${customer.email ?? ''} ${customer.phone ?? ''}`.toLowerCase().includes(search.toLowerCase())
-    return matchesText && (showArchived || !customer.archivedAt)
-  }), [customers, search, showArchived])
+  async function reload() {
+    const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize), includeArchived: String(showArchived) })
+    if (search.trim()) query.set('q', search.trim())
+    try {
+      const result = await apiRequest<ListResponse<Customer>>(`/v1/customers?${query}`, accessToken)
+      setCustomers(result.items)
+      setTotal(result.total)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to load customers.')
+    }
+  }
 
   function startCreate() {
     setEditing(null)
@@ -73,20 +88,21 @@ export default function CustomersPage({ accessToken, role }: CustomersPageProps)
     setSaving(true)
     setError('')
     try {
-      const result = editing
-        ? await apiRequest<{ item: Customer }>(`/v1/customers/${editing.id}`, accessToken, {
+      if (editing) {
+        await apiRequest<{ item: Customer }>(`/v1/customers/${editing.id}`, accessToken, {
           method: 'PATCH',
           body: { name: form.name, email: form.email || null, phone: form.phone || null },
         })
-        : await apiRequest<{ item: Customer }>('/v1/customers', accessToken, {
+      } else {
+        await apiRequest<{ item: Customer }>('/v1/customers', accessToken, {
           method: 'POST',
           body: { name: form.name, email: form.email || null, phone: form.phone || null },
         })
-      setCustomers((current) => editing
-        ? current.map((customer) => customer.id === result.item.id ? result.item : customer)
-        : [result.item, ...current])
+      }
       setShowForm(false)
       setForm(emptyForm)
+      if (page !== 1) setPage(1)
+      else void reload()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to save customer.')
     } finally {
@@ -98,7 +114,7 @@ export default function CustomersPage({ accessToken, role }: CustomersPageProps)
     setError('')
     try {
       await apiRequest(`/v1/customers/${customer.id}/archive`, accessToken, { method: 'POST' })
-      await load()
+      await reload()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to archive customer.')
     }
@@ -130,17 +146,18 @@ export default function CustomersPage({ accessToken, role }: CustomersPageProps)
         </form>
       </section>}
       <div className="filter-toolbar">
-        <label className="search-field customer-search"><span aria-hidden="true">⌕</span><span className="visually-hidden">Search customers</span><input placeholder="Search customers" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-        <label className="filter-field"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)} /> Include archived</label>
+        <label className="search-field customer-search"><span aria-hidden="true">⌕</span><span className="visually-hidden">Search customers</span><input maxLength={200} placeholder="Search customers" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1) }} /></label>
+        <label className="filter-field"><input type="checkbox" checked={showArchived} onChange={(event) => { setShowArchived(event.target.checked); setPage(1) }} /> Include archived</label>
       </div>
       <section className="panel resource-list" aria-label="Customers">
-        {loading ? <p className="subtle-note">Loading customers…</p> : filtered.length === 0 ? <p className="subtle-note">No customers match this view.</p> : filtered.map((customer) => (
+        {loading ? <p className="subtle-note">Loading customers…</p> : customers.length === 0 ? <p className="subtle-note">No customers match this view.</p> : customers.map((customer) => (
           <article className="resource-row" key={customer.id}>
             <div className="resource-main"><strong>{customer.name}</strong><span>{customer.email || 'No email'}{customer.phone ? ` · ${customer.phone}` : ''}</span><small>{customer.archivedAt ? 'Archived' : 'Active'}</small></div>
             <div className="resource-actions"><button className="quiet-button" type="button" onClick={() => void viewDetails(customer)}>Details</button>{canManage && <button className="quiet-button" type="button" onClick={() => startEdit(customer)}>Edit</button>}{canManage && !customer.archivedAt && <button className="quiet-button" type="button" onClick={() => void archive(customer)}>Archive</button>}</div>
           </article>
         ))}
       </section>
+      <PaginationControls label="Customers" page={page} pageSize={pageSize} total={total} loading={loading} onPageChange={setPage} onPageSizeChange={(size) => { setPageSize(size); setPage(1) }} />
       {selected && <section className="panel detail-panel"><div className="panel-heading"><div><h2>{selected.name}</h2><p>{selected.email || 'No email'} · {selected.phone || 'No phone'}</p></div><button className="quiet-button" type="button" onClick={() => setSelected(null)}>Close</button></div><p className="subtle-note">{selected.archivedAt ? 'Archived' : 'Active customer'}</p></section>}
     </div>
   )

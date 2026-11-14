@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import type { User } from '../../types/auth'
 import { apiRequest } from '../../services/api/client'
 import type { Invitation, ListResponse, Membership } from '../../services/api/workspace'
+import PaginationControls from '../../components/PaginationControls'
 
 interface TeamPageProps {
   user: User
@@ -19,6 +20,12 @@ export default function TeamPage({ user, accessToken }: TeamPageProps) {
   const [members, setMembers] = useState<Membership[]>([])
   const [invitations, setInvitations] = useState<Invitation[]>([])
   const [pendingCount, setPendingCount] = useState(0)
+  const [memberPage, setMemberPage] = useState(1)
+  const [memberPageSize, setMemberPageSize] = useState(20)
+  const [memberTotal, setMemberTotal] = useState(0)
+  const [invitationPage, setInvitationPage] = useState(1)
+  const [invitationPageSize, setInvitationPageSize] = useState(20)
+  const [invitationTotal, setInvitationTotal] = useState(0)
   const [email, setEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<InvitationRole>('MEMBER')
   const [showInvite, setShowInvite] = useState(false)
@@ -29,20 +36,24 @@ export default function TeamPage({ user, accessToken }: TeamPageProps) {
 
   const load = useCallback(async () => {
     const [memberResult, invitationResult] = await Promise.all([
-      apiRequest<ListResponse<Membership>>('/v1/organization/members?pageSize=100', accessToken),
-      apiRequest<ListResponse<Invitation>>('/v1/organization/invitations?pageSize=100', accessToken),
+      apiRequest<ListResponse<Membership>>(`/v1/organization/members?page=${memberPage}&pageSize=${memberPageSize}`, accessToken),
+      apiRequest<ListResponse<Invitation> & { pendingCount: number }>(`/v1/organization/invitations?page=${invitationPage}&pageSize=${invitationPageSize}`, accessToken),
     ])
     setMembers(memberResult.items)
     setInvitations(invitationResult.items)
-    const now = Date.now()
-    setPendingCount(invitationResult.items.filter((item) => item.status === 'PENDING' && new Date(item.expiresAt).getTime() > now).length)
-  }, [accessToken])
+    setMemberTotal(memberResult.total)
+    setInvitationTotal(invitationResult.total)
+    setPendingCount(invitationResult.pendingCount)
+    setMemberPage((current) => Math.min(current, Math.max(1, Math.ceil(memberResult.total / memberPageSize))))
+    setInvitationPage((current) => Math.min(current, Math.max(1, Math.ceil(invitationResult.total / invitationPageSize))))
+  }, [accessToken, invitationPage, invitationPageSize, memberPage, memberPageSize])
 
   useEffect(() => {
     if (!canView) return
     let active = true
     async function fetchTeam() {
       try {
+        setLoading(true)
         await load()
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : 'Unable to load team.')
@@ -98,7 +109,7 @@ export default function TeamPage({ user, accessToken }: TeamPageProps) {
     setError('')
     try {
       await apiRequest(`/v1/organization/members/${member.id}`, accessToken, { method: 'DELETE' })
-      setMembers((current) => current.filter((item) => item.id !== member.id))
+      await load()
       setNotice('Member removed. Their task assignments were cleared.')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to remove member.')
@@ -124,8 +135,8 @@ export default function TeamPage({ user, accessToken }: TeamPageProps) {
           </form>
         </section>}
         <section className="panel resource-list">
-          <div className="panel-heading"><div><h2>Members</h2><p>Active organization memberships.</p></div><span className="count-pill">{members.length} members</span></div>
-          {loading ? <p className="subtle-note">Loading members…</p> : members.map((member) => <article className="resource-row member-row" key={member.id}>
+          <div className="panel-heading"><div><h2>Members</h2><p>Organization memberships.</p></div><span className="count-pill">{memberTotal} members</span></div>
+          {loading ? <p className="subtle-note">Loading members…</p> : members.length === 0 ? <p className="subtle-note">No members found.</p> : members.map((member) => <article className="resource-row member-row" key={member.id}>
             <div className="resource-main member-details">
               <strong>{member.user?.name ?? 'Unknown member'}</strong>
               <span>{member.user?.email ?? 'Email unavailable'}</span>
@@ -134,13 +145,15 @@ export default function TeamPage({ user, accessToken }: TeamPageProps) {
             {canManageRoles ? <select className="member-role-select" aria-label={`Role for ${member.user?.name ?? 'member'}`} value={member.role} onChange={(event) => void changeRole(member, event.target.value)}><option value="OWNER">Owner</option><option value="ADMIN">Admin</option><option value="MANAGER">Manager</option><option value="MEMBER">Member</option></select> : <span className="role-pill">{member.role}</span>}
             {canManageRoles && <button className="quiet-button danger-link" type="button" onClick={() => void removeMember(member)}>Remove</button>}
           </article>)}
+          <PaginationControls label="Members" page={memberPage} pageSize={memberPageSize} total={memberTotal} loading={loading} onPageChange={setMemberPage} onPageSizeChange={(size) => { setMemberPageSize(size); setMemberPage(1) }} />
         </section>
         <section className="panel resource-list">
           <div className="panel-heading"><div><h2>Invitations</h2><p>Invitation links are delivered through local Mailpit.</p></div><span className="count-pill">{pendingCount} pending</span></div>
-          {invitations.length === 0 ? <p className="subtle-note">No invitations yet.</p> : invitations.map((invitation) => <article className="resource-row" key={invitation.id}>
+          {loading ? <p className="subtle-note">Loading invitations…</p> : invitations.length === 0 ? <p className="subtle-note">No invitations yet.</p> : invitations.map((invitation) => <article className="resource-row" key={invitation.id}>
             <div className="resource-main"><strong>{invitation.email}</strong><span>{invitation.role} · {invitation.status.toLowerCase()}</span><small>Expires {new Date(invitation.expiresAt).toLocaleString()}</small></div>
             <span className={`status-pill${invitation.status === 'ACCEPTED' ? '' : ' status-readonly'}`}>{invitation.status.toLowerCase()}</span>
           </article>)}
+          <PaginationControls label="Invitations" page={invitationPage} pageSize={invitationPageSize} total={invitationTotal} loading={loading} onPageChange={setInvitationPage} onPageSizeChange={(size) => { setInvitationPageSize(size); setInvitationPage(1) }} />
         </section>
       </>}
     </div>
