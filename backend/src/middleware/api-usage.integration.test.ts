@@ -83,7 +83,7 @@ integration('monthly API request limits', () => {
     app.use('/v1', createApiUsageMiddleware(database))
     app.get('/health', (_request, response) => response.json({ status: 'ok', service: 'flowsuite-api' }))
     app.post('/v1/auth/login', (_request, response) => response.json({ ok: true }))
-    app.post('/v1/billing/webhooks/stripe', (_request, response) => response.json({ received: true }))
+    app.post('/v1/billing/webhooks/razorpay', (_request, response) => response.json({ received: true }))
     app.get('/v1/usage-test', (_request, response) => response.json({ ok: true }))
     app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
       const status = typeof error === 'object' && error !== null && 'status' in error && typeof error.status === 'number'
@@ -136,13 +136,13 @@ integration('monthly API request limits', () => {
     }
   })
 
-  it('does not count the Stripe webhook endpoint toward monthly API usage', async () => {
+  it('does not count the Razorpay webhook endpoint toward monthly API usage', async () => {
     const fixture = await createUsageFixture()
     try {
       const before = await readUsage(fixture.organizationId, fixture.periodStart)
       expect(before).toBe(fixture.initialUsage)
 
-      await request(app).post('/v1/billing/webhooks/stripe')
+      await request(app).post('/v1/billing/webhooks/razorpay')
         .set('Authorization', fixture.authorization)
         .send({ type: 'test' })
         .expect(200)

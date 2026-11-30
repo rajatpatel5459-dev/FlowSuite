@@ -3,7 +3,6 @@ import bcrypt from 'bcrypt'
 import express from 'express'
 import { MembershipRole, MembershipStatus, PrismaClient, TaskStatus, UsageMetric } from '@prisma/client'
 import request from 'supertest'
-import Stripe from 'stripe'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { seedDefaultPlans } from '../../prisma/seed-plans.js'
 import { createOpaqueToken, hashOpaqueToken, signAccessToken } from '../auth/security.js'
@@ -39,7 +38,6 @@ const previousJwtSecret = process.env.JWT_SECRET
 const previousWebOrigin = process.env.WEB_ORIGIN
 const testJwtSecret = 'phase2-integration-test-jwt-secret-at-least-32-bytes'
 let capturedInvitationUrl = ''
-const testStripe = new Stripe('sk_test_modules_integration')
 
 function createTestApp() {
   const app = express()
@@ -47,7 +45,7 @@ function createTestApp() {
   app.use('/v1', createOrganizationsRouter(database, {
     deliverInvitationEmail: async ({ invitationUrl }) => { capturedInvitationUrl = invitationUrl },
   }))
-  app.use('/v1/billing', createBillingRouter(database, () => testStripe))
+  app.use('/v1/billing', createBillingRouter(database))
   app.use('/v1/analytics', createEntitlementRouter(database))
   app.use('/v1/audit-logs', createAuditLogRouter(database))
   app.use('/v1', createTasksRouter(database))
@@ -1249,15 +1247,13 @@ integration('Phase 2 tenant APIs', () => {
     await createMember(otherOwner.organization.id)
     const professional = await database.plan.findUniqueOrThrow({ where: { name: 'Professional' } })
     const starter = await database.plan.findUniqueOrThrow({ where: { name: 'Starter' } })
-    const stripeCustomerA = `cus_org_a_${randomUUID()}`
-    const stripeCustomerB = `cus_org_b_${randomUUID()}`
     await database.subscription.update({
       where: { organizationId: owner.organization.id },
-      data: { planId: professional.id, stripeCustomerId: stripeCustomerA },
+      data: { planId: professional.id },
     })
     await database.subscription.update({
       where: { organizationId: otherOwner.organization.id },
-      data: { planId: starter.id, stripeCustomerId: stripeCustomerB },
+      data: { planId: starter.id },
     })
 
     const project = await createProject(owner.organization.id)
@@ -1310,30 +1306,9 @@ integration('Phase 2 tenant APIs', () => {
       apiRequests: { used: 41, limit: professional.apiRequestsPerMonth },
     })
 
-    const invoiceList = vi.spyOn(testStripe.invoices, 'list').mockImplementation(async (params) => ({
-      data: [{
-        id: params.customer === stripeCustomerA ? 'in_org_a' : 'in_org_b',
-        number: null,
-        status: 'paid',
-        currency: 'inr',
-        amount_paid: 4_990,
-        amount_due: 0,
-        created: 1_796_000_000,
-        hosted_invoice_url: null,
-        invoice_pdf: null,
-      } as Stripe.Invoice],
-      has_more: false,
-      object: 'list',
-      url: '/v1/invoices',
-    } as Stripe.ApiList<Stripe.Invoice>))
-    try {
-      const invoices = await request(app).get('/v1/billing/invoices')
-        .set('Authorization', owner.authorization).expect(200)
-      expect(invoices.body.items.map((item: { id: string }) => item.id)).toEqual(['in_org_a'])
-      expect(invoiceList).toHaveBeenCalledWith(expect.objectContaining({ customer: stripeCustomerA }))
-    } finally {
-      invoiceList.mockRestore()
-    }
+    const invoices = await request(app).get('/v1/billing/invoices')
+      .set('Authorization', owner.authorization).expect(200)
+    expect(invoices.body).toEqual({ items: [], hasMore: false, nextCursor: null })
 
     const analytics = await request(app).get('/v1/analytics/summary')
       .set('Authorization', owner.authorization).expect(200)

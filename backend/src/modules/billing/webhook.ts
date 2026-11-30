@@ -41,6 +41,10 @@ async function processSubscriptionEvent(database: PrismaClient, event: EventPayl
     if (!orgId) return
     const existing = current ?? await transaction.subscription.findUnique({ where: { organizationId: orgId } })
     if (existing?.legacyStripeSubscriptionId) throw new Error('Cannot attach Razorpay subscription to an organization with a legacy Stripe subscription')
+    const pendingPlanChange = event.event === 'subscription.updated'
+      && existing !== null
+      && plan !== undefined
+      && plan.id !== existing.planId
     const terminal = status === SubscriptionStatus.EXPIRED
     const mappedPlan = terminal ? freePlan : plan
     if (!mappedPlan && !terminal) throw new Error('Razorpay subscription references an unknown plan')
@@ -50,7 +54,9 @@ async function processSubscriptionEvent(database: PrismaClient, event: EventPayl
       && currentEnd && currentEnd > new Date()
       ? SubscriptionStatus.CANCELLED
       : status
-    const finalPlan = effectiveStatus === SubscriptionStatus.EXPIRED ? freePlan : (mappedPlan ?? existing?.planId)
+    const finalPlan = effectiveStatus === SubscriptionStatus.EXPIRED
+      ? freePlan
+      : pendingPlanChange ? existing?.planId : (mappedPlan ?? existing?.planId)
     if (!finalPlan) throw new Error('Razorpay event cannot be mapped to a configured plan')
     const graceEndsAt = effectiveStatus === SubscriptionStatus.PAST_DUE
       ? existing?.graceEndsAt ?? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)

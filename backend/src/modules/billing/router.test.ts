@@ -1,7 +1,6 @@
 import express from 'express'
 import { BillingCycle, MembershipRole, MembershipStatus, Prisma, SubscriptionStatus, type Plan, type PrismaClient, type Subscription } from '@prisma/client'
 import request from 'supertest'
-import Stripe from 'stripe'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { signAccessToken } from '../../auth/security.js'
 import { createBillingRouter, createEntitlementRouter } from './router.js'
@@ -39,8 +38,10 @@ function makeSubscription(plan: Plan = freePlan, overrides: Partial<Subscription
     billingCycle: BillingCycle.MONTHLY,
     renewsAt: null,
     graceEndsAt: null,
-    stripeCustomerId: null,
-    stripeSubscriptionId: null,
+    legacyStripeCustomerId: null,
+    legacyStripeSubscriptionId: null,
+    razorpayCustomerId: null,
+    razorpaySubscriptionId: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
     ...overrides,
@@ -55,9 +56,6 @@ function createHarness(options: {
 } = {}) {
   vi.stubEnv('JWT_SECRET', 'billing-router-test-jwt-secret-over-32-bytes')
   vi.stubEnv('WEB_ORIGIN', 'http://localhost:5173')
-  vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_billing_router_unit_test')
-  vi.stubEnv('STRIPE_PRICE_STARTER_MONTHLY', 'price_starter_monthly')
-  vi.stubEnv('STRIPE_PRICE_PROFESSIONAL_MONTHLY', 'price_professional_monthly')
   const plan = options.plan ?? freePlan
   const subscription = options.subscription === undefined ? makeSubscription(plan) : options.subscription
   const plans = options.plans ?? [freePlan, starterPlan, proPlan]
@@ -87,18 +85,9 @@ function createHarness(options: {
     task: { groupBy: vi.fn().mockResolvedValue([{ status: 'TODO', _count: { _all: 2 } }]) },
   } as unknown as PrismaClient
 
-  const stripe = new Stripe('sk_test_billing_router_unit_test')
-  vi.spyOn(stripe.prices, 'retrieve').mockImplementation(async (id) => ({
-    id,
-    active: true,
-    currency: 'inr',
-    unit_amount: id === 'price_starter_monthly' ? 49_900 : 99_900,
-    recurring: { interval: 'month', interval_count: 1 },
-  } as Stripe.Price))
-  const factory = () => stripe
   const app = express()
   app.use(express.json())
-  app.use('/v1/billing', createBillingRouter(database, factory))
+  app.use('/v1/billing', createBillingRouter(database))
   app.use('/v1/analytics', createEntitlementRouter(database))
   app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
     const status = typeof error === 'object' && error !== null && 'status' in error ? Number(error.status) : 500
@@ -106,7 +95,7 @@ function createHarness(options: {
     response.status(status).json({ error: { code, message: error instanceof Error ? error.message : 'Unexpected error', ...(typeof error === 'object' && error !== null && 'details' in error ? { details: error.details } : {}) } })
   })
   const authorization = `Bearer ${signAccessToken(userId)}`
-  return { app, database, stripe, authorization }
+  return { app, database, authorization }
 }
 
 afterEach(() => vi.unstubAllEnvs())
@@ -137,51 +126,19 @@ describe('billing and entitlement APIs', () => {
     await request(manager.app).get('/v1/billing/usage').set('Authorization', manager.authorization).expect(403)
   })
 
-  it('paginates Stripe invoice history and validates cursors', async () => {
-    const subscription = makeSubscription(proPlan, { stripeCustomerId: 'cus_billing_test' })
-    const { app, authorization, stripe } = createHarness({ plan: proPlan, subscription })
-    vi.spyOn(stripe.invoices, 'list').mockResolvedValue({
-      data: [{
-        id: 'in_test_invoice', number: 'INV-100', status: 'paid', currency: 'inr', amount_paid: 99_900,
-        amount_due: 99_900, created: 1_794_557_400, hosted_invoice_url: 'https://invoice.example/test', invoice_pdf: null,
-      } as Stripe.Invoice],
-      has_more: false,
-      object: 'list',
-      url: '/v1/invoices',
-    } as Stripe.ApiList<Stripe.Invoice>)
-    const response = await request(app).get('/v1/billing/invoices?pageSize=10&startingAfter=in_cursor')
-      .set('Authorization', authorization).expect(200)
-    expect(response.body).toMatchObject({
-      items: [{ id: 'in_test_invoice', amountPaid: 999, currency: 'INR', hostedInvoiceUrl: 'https://invoice.example/test' }],
-      hasMore: false,
-      nextCursor: null,
-    })
-    expect(stripe.invoices.list).toHaveBeenCalledWith({ customer: 'cus_billing_test', limit: 10, starting_after: 'in_cursor' })
-    await request(app).get('/v1/billing/invoices?startingAfter=invalid').set('Authorization', authorization).expect(400)
-
-    const noCustomer = createHarness({ subscription: makeSubscription(proPlan) })
-    await request(noCustomer.app).get('/v1/billing/invoices').set('Authorization', noCustomer.authorization)
+  it('returns no invoices without a Razorpay subscription and validates skip cursors', async () => {
+    const { app, authorization } = createHarness({ plan: proPlan, subscription: makeSubscription(proPlan) })
+    await request(app).get('/v1/billing/invoices').set('Authorization', authorization)
       .expect(200, { items: [], hasMore: false, nextCursor: null })
+    await request(app).get('/v1/billing/invoices?startingAfter=invalid')
+      .set('Authorization', authorization).expect(400)
   })
 
-  it('validates plan changes and creates checkout without changing local subscription state', async () => {
-    const { app, authorization, stripe, database } = createHarness()
-    vi.spyOn(stripe.checkout.sessions, 'create').mockResolvedValue({
-      id: 'cs_test_checkout',
-      url: 'https://checkout.stripe.com/c/pay/cs_test_checkout',
-    } as Stripe.Response<Stripe.Checkout.Session>)
-
+  it('validates plan-change input before contacting Razorpay', async () => {
+    const { app, authorization } = createHarness()
     await request(app).post('/v1/billing/plan-changes').set('Authorization', authorization).send({ planId: 'bad-id' }).expect(400)
-    await request(app).post('/v1/billing/plan-changes').set('Authorization', authorization).send({ planId: starterPlan.id, extra: true }).expect(400)
-    const response = await request(app).post('/v1/billing/plan-changes').set('Authorization', authorization)
-      .send({ planId: starterPlan.id }).expect(201)
-    expect(response.body).toEqual({ checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_test_checkout', planChange: 'checkout' })
-    expect(stripe.checkout.sessions.create).toHaveBeenCalledWith(expect.objectContaining({
-      mode: 'subscription',
-      client_reference_id: organizationId,
-      line_items: [{ price: 'price_starter_monthly', quantity: 1 }],
-    }))
-    expect(database.subscription.findUnique).toHaveBeenCalled()
+    await request(app).post('/v1/billing/plan-changes').set('Authorization', authorization)
+      .send({ planId: starterPlan.id, extra: true }).expect(400)
   })
 
   it('enforces the Advanced Analytics entitlement on the server', async () => {

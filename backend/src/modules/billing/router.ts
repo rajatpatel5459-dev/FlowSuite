@@ -199,6 +199,13 @@ export function createBillingRouter(
       ? await razorpayRequest<RazorpaySubscription>(`/subscriptions/${encodeURIComponent(subscription.razorpaySubscriptionId)}`)
       : null
     if (existing?.status === 'created' && existing.short_url) {
+      if (targetPlan.monthlyPrice.toNumber() <= 0) {
+        fail(409, 'CHECKOUT_ALREADY_PENDING', 'Finish or cancel the pending Razorpay checkout before changing to the Free plan')
+      }
+      const pendingPlanId = await razorpayPlanId(targetPlan)
+      if (existing.plan_id !== pendingPlanId) {
+        fail(409, 'CHECKOUT_ALREADY_PENDING', 'A Razorpay checkout for another plan is already pending')
+      }
       response.status(200).json({ checkoutUrl: existing.short_url, planChange: 'checkout' })
       return
     }
