@@ -109,9 +109,9 @@ integration('database foundation integration', () => {
       prisma.$executeRaw`DELETE FROM "audit_logs" WHERE "id" = ${auditLog.id}::uuid`,
     ).rejects.toThrow(/append-only/i)
 
-    const countBeforeTruncate = await prisma.auditLog.count()
+    await expect(prisma.auditLog.findUnique({ where: { id: auditLog.id } })).resolves.toMatchObject({ id: auditLog.id })
     await expect(prisma.$executeRaw`TRUNCATE TABLE "audit_logs"`).rejects.toThrow(/append-only/i)
-    await expect(prisma.auditLog.count()).resolves.toBe(countBeforeTruncate)
+    await expect(prisma.auditLog.findUnique({ where: { id: auditLog.id } })).resolves.toMatchObject({ id: auditLog.id })
   })
 
   it('seeds all default plans with approved limits and remains idempotent', async () => {
