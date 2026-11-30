@@ -21,12 +21,12 @@ This is a proposed relational model for approved Option A: PostgreSQL + Prisma. 
 | `Task` | Organization-scoped task belonging to a project, assigned to a membership/user, with status and due date. | §5.7; FR-22–FR-24 |
 | `Customer` | Organization-scoped business contact record; optional relation to one or more projects. | §5.7; FR-30–FR-31 |
 | `Plan` | Configuration record for name, price, seat/project/API limits and feature flags. Unlimited project capacity should be represented without hard-coded plan-name checks. | §5.7, §7, §7.1; FR-40, FR-42 |
-| `Subscription` | Organization's plan, billing cycle, state, renewal date and Stripe references. | §5.7, §7.2; FR-40–FR-45 |
+| `Subscription` | Organization's plan, billing cycle, state, renewal date and payment-provider references (legacy Stripe IDs are retained during migration; new billing uses Razorpay IDs). | §5.7, §7.2; FR-40–FR-45 |
 | `UsageCounter` | Tracks organization use of seats, projects, API requests against period/plan limits. Exact storage and reset strategy needs confirmation. | §5.7, §5.1, §5.5; FR-42 |
 | `AuditLog` | Permanently retained, append-only sensitive-action record. `organization_id` is a historical identifier without a foreign key; organization name, actor identity, and actor role are snapshotted at event time. | §5.6–§5.7; FR-14, FR-51; approved retention policy |
 | `RefreshSession` | Store refresh-token hash, user/session/family identifier, 30-day expiry, and revocation/rotation/reuse metadata. Never store or expose the raw refresh token. | FR-02–FR-03; D-04 |
 | `PasswordResetToken` | Store a secure hashed, single-use reset credential associated with a user; its lifetime is one hour. Completing a reset invalidates other outstanding reset credentials and revokes refresh sessions. | FR-04; D-04 |
-| `StripeEvent` (proposed) | Record processed provider event identifiers to prevent duplicate business effects; exact idempotency strategy requires decision. | FR-41; §8.3 |
+| `RazorpayWebhookEvent` | Record processed Razorpay event IDs to prevent duplicate business effects. | FR-41; §8.3 |
 
 ## Relationship outline
 
@@ -70,5 +70,5 @@ Organization 1 ── * Invitation
 4. Phase 1 database verification gate: apply the normalized-email migration after checking for collisions, then verify migration status and the PostgreSQL-backed authentication tests before treating the foundation as complete. The auth report records the selected one-hour reset-token lifetime and the environment-configured Origin/CSRF contract.
 5. Whether customer/project links are many-to-many and whether archived projects/customers remain linked (FR-31).
 6. Whether API requests to reset window boundaries have timezone semantics; the usage counter shape/reset remains unspecified (FR-42–FR-43, §7).
-7. Whether subscription history and invoice data are stored locally or fetched from Stripe for display (FR-45).
+7. Subscription plan state is stored locally; invoice data is fetched from Razorpay for display (FR-45).
 8. Audit event catalog and pagination/filter fields (FR-14, FR-51).

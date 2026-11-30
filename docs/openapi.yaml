@@ -216,7 +216,7 @@ paths:
       tags: [Authentication]
       operationId: requestPasswordReset
       summary: Request password reset instructions
-      description: Returns a neutral response whether or not an account exists. Reset email is delivered through the configured local Mailpit service.
+      description: Returns a neutral response whether or not an account exists. Reset email is delivered through local Mailpit in development or authenticated SMTP in production.
       security: []
       requestBody:
         required: true
@@ -1454,7 +1454,7 @@ paths:
       tags: [Billing]
       operationId: requestBillingPlanChange
       summary: Request a plan change
-      description: Owner only. Paid checkout, upgrades, downgrades, and Free cancellation are processed by Stripe; plan limits change only after verified webhook events.
+      description: Owner only. Paid checkout, upgrades, downgrades, and Free cancellation are processed by Razorpay; plan limits change only after verified webhook events.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -1468,7 +1468,7 @@ paths:
       responses:
         '200': { description: Plan change accepted or scheduled, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
         '201':
-          description: Stripe checkout session created
+          description: Razorpay subscription checkout created
           content:
             application/json:
               schema:
@@ -1490,29 +1490,19 @@ paths:
         '200': { description: Cancellation scheduled, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-  /v1/billing/cancellation:
-    delete:
-      tags: [Billing]
-      operationId: reverseBillingCancellation
-      summary: Reverse a scheduled cancellation
-      security: [{ bearerAuth: [] }]
-      responses:
-        '200': { description: Cancellation reversed, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
   /v1/billing/invoices:
     get:
       tags: [Billing]
       operationId: listBillingInvoices
-      summary: List Stripe invoice history
-      description: Owner only. Cursor-paginated Stripe invoice history. The Stripe list API provides hasMore/nextCursor, not a total record or page count. Invoice URLs are provided by Stripe; payment details and card data are not returned.
+      summary: List Razorpay invoice history
+      description: Owner only. Skip-cursor-paginated Razorpay invoice history. Invoice URLs are provided by Razorpay; payment details and card data are not returned.
       security: [{ bearerAuth: [] }]
       parameters:
         - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
-        - { name: startingAfter, in: query, schema: { type: string, pattern: '^in_[A-Za-z0-9]+$' } }
+        - { name: startingAfter, in: query, schema: { type: string, pattern: '^skip_\\d+$' } }
       responses:
         '200':
-          description: Stripe invoice page with cursor metadata and no total count.
+          description: Razorpay invoice page with skip cursor metadata.
           content:
             application/json:
               schema:
@@ -1524,15 +1514,16 @@ paths:
                   nextCursor: { type: [string, 'null'] }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-  /v1/billing/webhooks/stripe:
+  /v1/billing/webhooks/razorpay:
     post:
       tags: [Billing]
-      operationId: receiveStripeWebhook
-      summary: Receive a signed Stripe event
-      description: Public to Stripe; raw payload signature is verified and event processing is idempotent. Subscription state and plan changes are committed transactionally.
+      operationId: receiveRazorpayWebhook
+      summary: Receive a signed Razorpay event
+      description: Public to Razorpay; the raw payload signature is verified and event processing is idempotent.
       security: []
       parameters:
-        - { name: stripe-signature, in: header, required: true, schema: { type: string } }
+        - { name: x-razorpay-signature, in: header, required: true, schema: { type: string } }
+        - { name: x-razorpay-event-id, in: header, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -1549,8 +1540,8 @@ paths:
                 properties:
                   received: { type: boolean }
                   duplicate: { type: boolean }
-        '400': { description: Missing or invalid Stripe signature }
-        '503': { description: Stripe webhook is not configured }
+        '400': { description: Missing or invalid Razorpay signature }
+        '503': { description: Razorpay webhook is not configured }
   /v1/analytics/summary:
     get:
       tags: [Analytics]

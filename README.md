@@ -2,9 +2,9 @@
 
 FlowSuite is a multi-tenant SaaS workspace application. The implemented product includes email/password authentication and password reset, organization membership and invitations, role-based access, tenant-scoped projects, tasks and customers, organization-name settings, and a role-scoped dashboard. The backend is built with Node.js, Express, TypeScript, Prisma and PostgreSQL; the frontend uses React, Vite and TypeScript.
 
-The implemented product includes plan-based entitlements and seat, project, and monthly API request limits; Stripe test-mode checkout, subscription webhooks, cancellation/downgrade handling, billing APIs, and an organization-scoped billing and usage dashboard. Configure Stripe test-mode credentials and matching monthly price IDs before using paid-plan changes. Customer-project links and task deletion are not implemented. Redis is part of the local Compose stack but is not currently used by application code.
+The implemented product includes plan-based entitlements and seat, project, and monthly API request limits; Razorpay Subscriptions checkout, signature-verified webhooks, cancellation/plan changes, invoice history, billing APIs, and an organization-scoped billing and usage dashboard. Configure Razorpay API credentials, a webhook secret, and matching monthly plan IDs before using paid-plan changes. Customer-project links and task deletion are not implemented. Redis is part of the local Compose stack but is not currently used by application code.
 
-Phase 4 verification status, performance measurements, deployment prerequisites, and the remaining manual acceptance checklist are documented in [the final acceptance report](./docs/FINAL-ACCEPTANCE-REPORT.md) and [walkthrough checklist](./docs/PHASE-4-ACCEPTANCE-WALKTHROUGH.md). Stripe provider verification remains blocked pending mentor approval; no provider checkout has been performed.
+Phase 4 verification status, performance measurements, deployment prerequisites, and the remaining manual acceptance checklist are documented in [the final acceptance report](./docs/FINAL-ACCEPTANCE-REPORT.md) and [walkthrough checklist](./docs/PHASE-4-ACCEPTANCE-WALKTHROUGH.md). Razorpay live credentials, plan IDs, hosted webhook configuration, and provider-side payment acceptance must be configured before production billing is enabled.
 
 ## Prerequisites
 
@@ -20,9 +20,9 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
 ```
 
-Never commit `.env` files or use these local settings as production credentials. Compose requires `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`, and `CSRF_SECRET` in the root `.env`. Use separate random values of at least 32 bytes for the JWT and CSRF secrets. For paid plans, configure `STRIPE_SECRET_KEY` with an `sk_test_` key, `STRIPE_WEBHOOK_SECRET` with the signing secret, and the Starter/Professional monthly price IDs. Stripe prices must be active recurring monthly prices matching seeded INR plan amounts. Never use live-mode credentials. The examples also document configurable service ports, `WEB_ORIGIN`, and `COOKIE_SECURE`.
+Never commit `.env` files or use these local settings as production credentials. Compose requires `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`, and `CSRF_SECRET` in the root `.env`. Use separate random values of at least 32 bytes for the JWT and CSRF secrets. For paid plans, configure `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and each `RAZORPAY_PLAN_<PLAN_NAME>_MONTHLY` ID. Create monthly Razorpay plans matching the seeded INR amounts. Use test credentials for sandbox acceptance; use live credentials only in production secret settings. The examples also document configurable service ports, `WEB_ORIGIN`, and `COOKIE_SECURE`.
 
-For direct backend development, configure `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `CSRF_SECRET`, and `WEB_ORIGIN` in `backend\.env`. Email flows also require `SMTP_HOST` and `SMTP_PORT` to point to the local Mailpit service; `SMTP_FROM`, `NODE_ENV`, `PORT`, and `COOKIE_SECURE` are also documented in the example. `WEB_ORIGIN` must list the exact frontend origins used in the browser.
+For direct backend development, configure `DATABASE_URL`, `REDIS_URL`, `JWT_SECRET`, `CSRF_SECRET`, and `WEB_ORIGIN` in `backend\.env`. Local email uses Mailpit (`EMAIL_PROVIDER=mailpit`, `SMTP_HOST`, and `SMTP_PORT`). Production uses authenticated Nodemailer SMTP (`EMAIL_PROVIDER=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM`); keep the SMTP password in the hosting provider's secret store. `WEB_ORIGIN` must list the exact frontend origins used in the browser.
 
 ## Docker Compose: run the full stack
 
@@ -98,6 +98,22 @@ Vite prints its URL on startup (default `http://localhost:5173`). Its `/api/...`
 ## Mailpit: inspect local email
 
 Mailpit captures application email locally; it does not send password-reset or invitation messages to an external email provider. Open `http://localhost:8025` and inspect the inbox after requesting a password reset or creating a team invitation. In Compose, the backend sends SMTP to `mailpit:1025`; when the backend runs directly on the host, it uses the host's `localhost:1025` endpoint.
+
+## Production email on Render
+
+The production mailer sends password resets and organization invitations through authenticated Nodemailer SMTP. Set the variables on the Render backend service using the host, credentials, and TLS settings supplied by your SMTP provider:
+
+| Variable | Value |
+|---|---|
+| `EMAIL_PROVIDER` | `smtp` |
+| `SMTP_HOST` | Your provider's SMTP hostname |
+| `SMTP_PORT` | `465` for implicit TLS or `587` for STARTTLS, per provider |
+| `SMTP_SECURE` | `true` for port 465; `false` for port 587 |
+| `SMTP_USER` | SMTP username |
+| `SMTP_PASSWORD` | SMTP password; store as a secret |
+| `EMAIL_FROM` | `FlowSuite <no-reply@your-verified-domain>` |
+
+Render Free web services cannot send SMTP traffic over ports 25, 465, or 587. Port 25 is blocked on paid services too; Render paid services allow SMTP on 465 and 587. If your service is Free, SMTP will require a provider-supported alternate port that Render permits, or a Render plan that allows 465/587. Check your provider's port/TLS guidance. Deploy/restart the backend after saving the values, then test password reset and organization invitations with addresses you control. Keep SMTP credentials server-side. Local Compose continues to use Mailpit.
 
 ## API documentation
 

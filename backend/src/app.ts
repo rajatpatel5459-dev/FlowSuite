@@ -4,7 +4,7 @@ import { createCustomersRouter } from './modules/customers/router.js'
 import { createAuditLogRouter } from './modules/audit/router.js'
 import { createDashboardRouter } from './modules/dashboard/router.js'
 import { createBillingRouter, createEntitlementRouter } from './modules/billing/router.js'
-import { createStripeWebhookRouter } from './modules/billing/webhook.js'
+import { createRazorpayWebhookRouter } from './modules/billing/webhook.js'
 import { createOrganizationsRouter } from './modules/organizations/router.js'
 import { createProjectsRouter } from './modules/projects/router.js'
 import { createTasksRouter } from './modules/tasks/router.js'
@@ -12,7 +12,7 @@ import { createApiUsageMiddleware } from './middleware/api-usage.js'
 
 export const app = express()
 
-app.use('/v1/billing/webhooks/stripe', express.raw({ type: 'application/json', limit: '1mb' }), createStripeWebhookRouter())
+app.use('/v1/billing/webhooks/razorpay', express.raw({ type: 'application/json', limit: '1mb' }), createRazorpayWebhookRouter())
 app.use(express.json({ limit: '16kb' }))
 app.use('/v1/auth', createAuthRouter())
 app.use('/v1', createApiUsageMiddleware())

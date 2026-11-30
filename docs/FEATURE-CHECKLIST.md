@@ -8,7 +8,7 @@ Implementation and verification checklist. Items are mapped to PRD sections/FR I
 
 - **D-01:** `Organization.id` is the tenant root; no self-referencing `organization_id`; tenant-owned entities carry `organization_id`; database queries and backend authorization enforce organization scope. (§5.6–§5.7)
 - **D-02:** use the final four-role matrix in REQUIREMENTS; preserve FR-20 Admin/Manager project rights; Manager creates/assigns tasks; Member updates status only on assigned tasks. (§4, FR-20–FR-24)
-- **D-03:** use Mailpit only in local development; no external production email provider; count active memberships (Owner once) and pending unexpired invitations; acceptance converts the seat reservation atomically; invitation UI defaults to Member and applies the approved Plan B role assignment policy. (FR-10–FR-13, FR-42–FR-43, §3.2)
+- **D-03:** use Mailpit locally and authenticated Nodemailer SMTP in production email; count active memberships (Owner once) and pending unexpired invitations; acceptance converts the seat reservation atomically; invitation UI defaults to Member and applies the approved Plan B role assignment policy. (FR-10–FR-13, FR-42–FR-43)
 - **D-04:** 15-minute access JWT, 30-day refresh session, rotation and reuse detection, logout invalidation, time-limited password-reset token; refresh token in Secure, HttpOnly cookie; CSRF and Origin checks on cookie-authenticated mutations. (FR-02–FR-04, §8.1)
 - **D-05:** Owner/Admin/Manager may manage same-organization direct project assignments. Member project visibility is direct project assignment or assignment to at least one task in the project; Member sees only own assigned tasks and may update only their status; all queries remain organization-scoped. (§5.7, FR-22–FR-24)
 
@@ -39,7 +39,7 @@ Organization deletion is reserved to the Owner by §4. `DELETE /organization` is
 
 - [x] **Must** Allow Owner/Admin to invite by email with an assigned role: Owner may assign Admin/Manager/Member; Admin may assign Manager/Member; Manager/Member cannot invite and no invitation may assign Owner. The form defaults to Member and acceptance uses the stored invitation role; existing membership role changes remain Owner-only. (FR-10; D-03)
 - [x] **Must** Let an invited person accept and create an account joined to the inviting organization; an existing account with no current membership can accept after password verification. An account already belonging to any organization is rejected, preserving FR-13. (FR-11, FR-13)
-- [x] Use Mailpit only for development email; do not integrate an external production email provider. (D-03; §3.2)
+- [x] Use Mailpit for local email and configure production password-reset/invitation email through authenticated SMTP; production provider credentials stay server-side. (Updated D-03)
 - [x] Count active memberships and pending unexpired invitations against seats; acceptance atomically converts the reservation. Expired invitations cannot be accepted and do not reserve seats. (D-03; FR-42–FR-43)
 - [x] Resolved invitation details: seven-day expiry, no resend/revoke endpoints, duplicate pending invitations rejected, existing accounts are password-verified and may not already have a membership, and public acceptance requires the high-entropy invitation token. (FR-10–FR-13; D-03)
 - [x] Verify actual Mailpit delivery manually; automated integration tests use an injected local-delivery adapter and verify token validity, seat reservation/conversion, and acceptance.
@@ -69,10 +69,10 @@ Organization deletion is reserved to the Owner by §4. `DELETE /organization` is
 - [x] **Must** Resolve feature access from named entitlements rather than plan-name comparisons; the analytics API enforces `ADVANCED_ANALYTICS`. (§7.1)
 - [x] **Must** Enforce active-plan seat, project, and monthly API-request limits. API request counters use organization-scoped transactions and UTC calendar months. (FR-42)
 - [x] **Must** Reject over-limit operations with usage/limit details and show plan upgrade guidance in the billing UI. (FR-43, §9)
-- [x] **Must** Support Owner plan changes through Stripe test-mode checkout and signature-verified webhooks. (FR-40, FR-41)
+- [x] **Must** Support Owner plan changes through Razorpay subscription checkout and signature-verified webhooks. (FR-40, FR-41; provider changed from original PRD)
 - [x] **Must** Apply new plan limits only after verified webhook processing. (§9 acceptance criteria)
 - [x] **Should** Handle payment failure/expiry with Past Due state and a seven-day grace period. The PRD leaves duration unspecified; Phase 4 records seven days as the implementation policy. (FR-44, §7.2)
-- [x] **Should** Show Stripe test-mode invoice history to Owner. (FR-45)
+- [x] **Should** Show Razorpay invoice history to Owner. (FR-45)
 - [x] **Must** Show Owner/Admin current plan, seat, project, and API usage/limits. (FR-50)
 - [x] **Should** Show Owner/Admin paginated, filterable organization audit log; filters include action, target type, actor, and date bounds. (FR-51)
 - [x] **Must** Audit invites, role changes, removals, and plan/status changes with actor and timestamp. (FR-14, §9)
@@ -87,9 +87,9 @@ Organization deletion is reserved to the Owner by §4. `DELETE /organization` is
 - [x] **Must** Add responsive billing and usage dashboard screens connected to authenticated backend APIs. (§10 Week 3)
 - [x] **Should** Add the Owner/Admin paginated, filterable audit-log screen connected to the tenant-scoped API. (FR-51)
 - [x] **Must** Make role permissions effective in UI and API; API remains authoritative. (§4.1, §8.1, §9)
-- [x] **Must** Require a valid JWT on tenant APIs; invite resolution/acceptance uses the stored-token exception, and Stripe webhooks use verified Stripe signatures. (§8.1; FR-11, FR-41)
+- [x] **Must** Require a valid JWT on tenant APIs; invite resolution/acceptance uses the stored-token exception, and Razorpay webhooks use verified signatures. (§8.1; FR-11, FR-41)
 - [x] **Must** Validate input on every Phase 2 write endpoint to prevent malformed data. (§8.1)
-- [x] **Must** Supply database, JWT, and Stripe secrets through environment variables; examples contain placeholders only. (§8.1)
+- [x] **Must** Supply database, JWT, and Razorpay secrets through environment variables; examples contain placeholders only. (§8.1)
 - [x] **Must** Never store or log plaintext passwords. Registration, password reset, and invitation account creation store bcrypt hashes; login compares against the stored hash. Application error logging does not log request bodies, and development error messages redact values from the request body. (§8.1)
 - [x] **Must** Return consistent user-readable JSON API errors without raw stack traces. (§8.3)
 - [x] **Must** Include an error code, message, and HTTP status in API error responses; database failures stay generic externally and are logged only through existing sanitized development diagnostics. (§8.3)

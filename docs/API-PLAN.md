@@ -2,7 +2,7 @@
 
 ## Status
 
-REST endpoint inventory for the requirements in `PRD/FlowSuite-PRD.docx`. Phase 1–3 endpoints are implemented in Express. Protected workspace routes require JWT authentication, derive organization from verified membership, validate input, and enforce backend RBAC. Public invitation endpoints instead derive organization scope from the invitation token (§4.1, §8.1); Stripe webhooks require verified signatures.
+REST endpoint inventory for the requirements in `PRD/FlowSuite-PRD.docx`. Phase 1–3 endpoints are implemented in Express. Protected workspace routes require JWT authentication, derive organization from verified membership, validate input, and enforce backend RBAC. Public invitation endpoints instead derive organization scope from the invitation token (§4.1, §8.1); Razorpay webhooks require verified signatures.
 
 The backend routes are mounted at `/v1`; the frontend proxy exposes these to browser requests under `/api/v1`. The complete OpenAPI 3.1 contract for implemented routes is in [openapi.yaml](./openapi.yaml). It records request and response schemas, status codes, authentication, authorization, validation, and tenant-scoping behavior as verified against the backend implementation. This file remains an endpoint inventory and planning reference; the OpenAPI document is the API contract (§8.3, §8.5).
 
@@ -32,7 +32,7 @@ The Phase 1 implementation also accepts `/auth/forgot-password` and `/auth/reset
 - Store refresh token only in a Secure, HttpOnly, SameSite=Strict cookie in HTTPS deployments (Secure may be disabled only for local HTTP development). Never expose it to frontend JavaScript; keep access JWT in memory.
 - On login, set a separate signed CSRF token in a Secure, SameSite=Strict cookie readable by the SPA; the SPA sends its value in `X-CSRF-Token`. Refresh may rotate/reissue the CSRF token; logout clears refresh and CSRF cookies.
 - CSRF middleware validates the token's HMAC signature and exact equality with the CSRF cookie. Require an exact allowed `Origin`; reject missing/untrusted Origin and missing/invalid/mismatched CSRF tokens. Apply to `/auth/refresh`, `/auth/logout`, and every state-changing route authenticated by cookies. Bearer-JWT-only routes do not rely on ambient cookies. Keep CSRF signing secret in environment configuration.
-- Development invite/reset email is delivered only to local Mailpit; no external production provider is integrated.
+- Development invite/reset email is delivered through local Mailpit; production delivery uses configured authenticated SMTP.
 - `WEB_ORIGIN` is a comma-separated allowlist of exact browser origins (no paths); `JWT_SECRET` and `CSRF_SECRET` must each contain at least 32 bytes. Compose passes these values to the backend without putting secret defaults in the project configuration.
 - Registration trims and lowercases email addresses. A new migration normalizes existing values after checking for collisions and adds a case-insensitive trimmed unique index; it must be applied before auth is used with the development database.
 
@@ -53,7 +53,7 @@ The PRD requires relative lifetimes, refresh, logout, and a time-limited reset t
 | PATCH | `/organization/members/{membershipId}` | Owner | Change member role, including promoting an existing member to Owner | FR-12, FR-14 |
 | DELETE | `/organization/members/{membershipId}` | Owner | Remove member | FR-12, FR-14 |
 
-**Phase 2 invitation behavior:** use Mailpit only in local development; expiry is seven days; duplicate pending invitations are rejected; resend/revocation is not implemented. Count active memberships (including Owner once) and pending unexpired invitations toward the configured seat cap. Acceptance verifies the token hash, checks current plan capacity, and atomically converts the reservation into an active membership with the invitation's stored role. An account with no membership may accept after password verification; an account already belonging to an organization is rejected, preserving FR-13. Tokens are never returned by authenticated invitation-create responses or logged. Invitation URLs carry the token in a URL fragment; the SPA sends it in a JSON body, not a request URL. Public acceptance does not rely on ambient cookie authentication. Invitation seat operations are serialized with a PostgreSQL transaction advisory lock.
+**Phase 2 invitation behavior:** send email through local Mailpit in development and authenticated SMTP in production; expiry is seven days; duplicate pending invitations are rejected; resend/revocation is not implemented. Count active memberships (including Owner once) and pending unexpired invitations toward the configured seat cap. Acceptance verifies the token hash, checks current plan capacity, and atomically converts the reservation into an active membership with the invitation's stored role. An account with no membership may accept after password verification; an account already belonging to an organization is rejected, preserving FR-13. Tokens are never returned by authenticated invitation-create responses or logged. Invitation URLs carry the token in a URL fragment; the SPA sends it in a JSON body, not a request URL. Public acceptance does not rely on ambient cookie authentication. Invitation seat operations are serialized with a PostgreSQL transaction advisory lock.
 
 **Approved invitation role assignment (Plan B):** the authenticated Owner may assign `ADMIN`, `MANAGER`, or `MEMBER`; the authenticated Admin may assign `MANAGER` or `MEMBER`. Manager and Member cannot invite, and no invitation can assign `OWNER`. The frontend defaults the role selection to `MEMBER`. The create API validates both fields, rejects unsupported request fields, resolves inviter and organization only from authenticated active membership, and rechecks the inviter's current role inside the transaction. Existing invitations without a role retain the `MEMBER` default. Acceptance assigns the stored invitation role; existing membership role changes remain Owner-only.
 
@@ -93,10 +93,9 @@ The approved D-02 matrix governs role permissions and the approved D-05 rule gov
 | GET | `/billing/plans` | Authenticated | Read available plan configuration | §7, FR-40 |
 | GET | `/billing/subscription` | Owner | View current subscription | FR-40–FR-44 |
 | GET | `/billing/usage` | Owner/Admin | Current effective plan and seat/project/API usage and limits | FR-42, FR-50 |
-| POST | `/billing/plan-changes` | Owner | Start checkout, request immediate upgrade, or schedule downgrade through Stripe test mode | FR-40–FR-43 |
+| POST | `/billing/plan-changes` | Owner | Start Razorpay subscription checkout, request an upgrade, or schedule a downgrade | FR-40–FR-43 |
 | POST | `/billing/cancel` | Owner | Schedule end-of-period cancellation | §7.2 |
-| DELETE | `/billing/cancellation` | Owner | Reverse a scheduled cancellation | §7.2 |
-| POST | `/billing/webhooks/stripe` | Stripe signature verified, no ordinary JWT | Process signed Stripe events, apply subscription state/limits, and audit plan changes | FR-14, FR-41; exception to §8.1 to confirm |
+| POST | `/billing/webhooks/razorpay` | Razorpay signature verified, no ordinary JWT | Process signed Razorpay subscription events and apply subscription state/limits | FR-14, FR-41; exception to §8.1 to confirm |
 | GET | `/billing/invoices` | Owner | Read billing history | FR-45 (Should) |
 | GET | `/analytics/summary` | Authenticated; `ADVANCED_ANALYTICS` entitlement required | Advanced analytics summary | §7.1 |
 | GET | `/audit-logs` | Owner/Admin | Organization-scoped audit history with event, target, actor, and date filters plus pagination | FR-51 (Should) |
@@ -105,9 +104,9 @@ The approved D-02 matrix governs role permissions and the approved D-05 rule gov
 
 - Every write endpoint validates input; use structured, user-readable errors and never return raw stack traces. (§8.1, §8.3)
 - Project, task, customer, membership, and invitation list screens use bounded server-side pagination (page/pageSize, records total) and retain organization scoping and deterministic server ordering. Projects support q/status filters; tasks support q/status/project filters; customers support q/archive filters. Page sizes are capped at 100 and page numbers at 10000. (§8.2)
-- Stripe invoice history uses Stripe cursor pagination (`startingAfter`/`hasMore`); Stripe does not expose a total record count on this list operation.
+- Razorpay invoice history uses skip cursor pagination (`startingAfter=skip_N`/`hasMore`) against the subscription's invoice list.
 - All tenant lookups must use server-resolved organization scope; apply the approved D-02 role matrix and D-05 assignment visibility filters. (§4.1, §5.6)
-- Enforce monthly API request limits for authenticated `/v1` API traffic; health checks, auth endpoints, Stripe webhooks, and rejected over-limit requests are not counted. Counters use UTC calendar months. (FR-42)
+- Enforce monthly API request limits for authenticated `/v1` API traffic; health checks, auth endpoints, Razorpay webhooks, and rejected over-limit requests are not counted. Counters use UTC calendar months. (FR-42)
 - Scope each resource query by the server-derived organization. A caller-supplied organization ID cannot grant access. (§4.1, §5.6, §8.1)
 - OpenAPI/Swagger (or equivalent) must document each implemented endpoint and match implementation. (§8.5, §9)
 

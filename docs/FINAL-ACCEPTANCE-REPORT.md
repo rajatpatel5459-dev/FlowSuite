@@ -2,6 +2,10 @@
 
 Date: 13 November 2026
 
+## Billing provider update (30 November 2026)
+
+The billing integration has been changed from Stripe to Razorpay Subscriptions. The previous Stripe-specific test and acceptance evidence below is historical and does **not** verify the current Razorpay implementation. Razorpay sandbox checkout, signed webhook delivery, invoice retrieval, and production credentials are still pending. Apply the new Razorpay billing migration before deployment and complete sandbox acceptance before enabling live billing.
+
 ## Summary
 
 Local Phase 4 implementation and the checks listed below are complete. The manual acceptance walkthrough is **IN PROGRESS**: Owner registration/login/logout/protected-route behavior, Organization A/B dashboard access and data visibility, selected Admin/Manager/Member login and permission behavior, and the invitation acceptance happy path have been confirmed by the user. Overall acceptance remains **INCOMPLETE**; no 100% completion claim is made. Performance acceptance **PASSES under the project-defined P95/error-rate standard**. Remaining manual coverage and current-revision CI are **PENDING**, hosted deployment is **BLOCKED** pending target selection/approval, and Stripe provider verification is **BLOCKED** pending mentor approval. No external deployment or provider checkout was performed.
@@ -24,24 +28,20 @@ Local Phase 4 implementation and the checks listed below are complete. The manua
 | Hosted deployment and shareable URL | BLOCKED | No host/domain/TLS target selected; deployment also requires explicit approval. See [deployment guide](./DEPLOYMENT-GUIDE.md). |
 | Complete PRD Section 9 walkthrough | PENDING (in progress) | User-confirmed manual observations cover Owner registration/login/logout/protected routes, both organization dashboards and data visibility, selected role/login permissions, and invitation acceptance happy path. Other checklist steps remain unconfirmed; see [walkthrough checklist](./PHASE-4-ACCEPTANCE-WALKTHROUGH.md). |
 | Current revision CI | PENDING | Earlier CI evidence exists, but latest changes have not been confirmed in CI. |
-| Stripe checkout and webhook lifecycle | BLOCKED | Local signature, idempotency, lifecycle, and checkout-path tests pass. Provider verification is blocked pending mentor approval; no account creation or provider checkout was attempted. |
+| Razorpay checkout and webhook lifecycle | PENDING | Current Razorpay integration requires sandbox checkout, signature verification, lifecycle, invoices, and duplicate-delivery acceptance. The prior Stripe tests do not cover this implementation. |
 
-## Stripe readiness
+## Razorpay readiness
 
-Stripe provider acceptance is **BLOCKED** pending mentor approval because onboarding is invite-only in India. No provider configuration was used and no account creation or checkout was attempted. After approval and sandbox access, required server-side settings are `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER_MONTHLY`, and `STRIPE_PRICE_PROFESSIONAL_MONTHLY`. Keep values in server-side secrets, never frontend configuration or source control. The test-mode procedure below is preparation only, not evidence of completion.
-
-Code review confirms paid-plan Checkout sessions are created server-side. Checkout returns do not activate plans: plan/limit changes occur only after raw-body webhook signature verification. Event IDs are recorded transactionally with subscription/audit changes to prevent duplicate processing. Local tests cover invalid signatures, duplicate delivery, checkout initiation, subscription updates, payment failure/grace, cancellation and audit events. Provider behavior remains unverified.
-
-When mentor approval and sandbox access are available, use the prepared steps in [Stripe readiness and test-mode walkthrough](./FINAL-ACCEPTANCE-REPORT.md#stripe-readiness) only after approval: configure server-only test credentials and recurring INR Prices, forward signed test events to the webhook, verify webhook-driven plan activation and duplicates, cancellation/renewal, and an isolated test-clock payment failure/recovery. These steps have not been performed. Stripe references: [CLI listen](https://docs.stripe.com/cli/listen), [testing](https://docs.stripe.com/testing), [billing testing](https://docs.stripe.com/billing/testing).
+Configure `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, `RAZORPAY_PLAN_STARTER_MONTHLY`, and `RAZORPAY_PLAN_PROFESSIONAL_MONTHLY` as backend-only secrets. Create monthly INR Plans matching FlowSuite amounts and configure the webhook endpoint `/v1/billing/webhooks/razorpay` for subscription lifecycle events. First verify sandbox checkout, activation only after a signed webhook, duplicate delivery, plan changes, cancellation, payment failure/recovery, and hosted invoices. Live credentials must only be added after this acceptance; no provider checkout has yet been performed.
 
 ## Remaining Phase 4 work
 
-- **BLOCKED:** Hosted target/domain/TLS and explicit deployment approval; production email remains blocked by local-only Mailpit scope. No deployment was made.
+- **PENDING:** Production email uses authenticated Nodemailer SMTP in code; configure a verified sender and secret SMTP credentials, then complete live password-reset and invitation delivery acceptance. Hosted target/domain/TLS approval remains separately tracked above.
 - **PENDING:** Complete and record the two-organization/four-role acceptance walkthrough and responsive visual review using the [checklist](./PHASE-4-ACCEPTANCE-WALKTHROUGH.md).
 - **PENDING:** Run CI on the final revision and record its result.
 - Performance acceptance passes under the project-defined P95/error-rate standard; repeat after material query, middleware, or database changes and record the host profile. See [performance report](./PERFORMANCE-REPORT.md).
 - **PENDING:** Decide whether/how to close PRD Should-have login rate limiting. Recheck the scoped Prisma `deepmerge-ts` override during future Prisma upgrades.
-- **BLOCKED:** Stripe provider verification pending mentor approval; do not attempt onboarding or checkout before approval.
+- **PENDING:** Razorpay sandbox and live provider acceptance; the previously recorded Stripe evidence does not apply to the current integration.
 
 ## Supporting reports
 

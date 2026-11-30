@@ -1,6 +1,5 @@
 import { BillingCycle, MembershipRole, MembershipStatus, ProjectStatus, UsageMetric, type Plan, type PrismaClient } from '@prisma/client'
 import { Router } from 'express'
-import Stripe from 'stripe'
 import { prisma } from '../../lib/prisma.js'
 import { authenticateWorkspace, requireRoles } from '../../middleware/auth.js'
 import {
@@ -17,7 +16,7 @@ import {
   nextPlanForLimit,
   planHasEntitlement,
 } from './limits.js'
-import { createStripeClient, stripePriceForPlan, trustedBillingUrl, type StripeFactory } from './stripe.js'
+import { razorpayPlanId, razorpayRequest, type RazorpayInvoice, type RazorpaySubscription } from './razorpay.js'
 
 const billingManagers = [MembershipRole.OWNER]
 const usageReaders = [MembershipRole.OWNER, MembershipRole.ADMIN]
@@ -39,109 +38,8 @@ function publicPlan(plan: Plan, isCurrent = false) {
   }
 }
 
-function stripeProviderError(error: unknown): never {
-  if (error instanceof Stripe.errors.StripeError) {
-    fail(502, 'BILLING_PROVIDER_ERROR', 'The billing provider could not complete this request. Please try again.')
-  }
-  throw error
-}
-
-async function stripeRequest<T>(operation: () => Promise<T>): Promise<T> {
-  try {
-    return await operation()
-  } catch (error) {
-    return stripeProviderError(error)
-  }
-}
-
-function stripeActorMetadata(actor: ReturnType<typeof context>, organizationId: string, planId: string) {
-  return {
-    organizationId,
-    planId,
-    requestedByMembershipId: actor.membershipId,
-    requestedByUserId: actor.userId,
-    requestedByName: actor.userName,
-    requestedByEmail: actor.userEmail,
-    requestedByRole: actor.role,
-  }
-}
-
-async function createCheckoutSession(
-  stripe: Stripe,
-  actor: ReturnType<typeof context>,
-  plan: Plan,
-  priceId: string,
-  stripeCustomerId: string | null,
-): Promise<string> {
-  const metadata = stripeActorMetadata(actor, actor.organizationId, plan.id)
-  const session = await stripeRequest(() => stripe.checkout.sessions.create({
-    mode: 'subscription',
-    line_items: [{ price: priceId, quantity: 1 }],
-    ...(stripeCustomerId ? { customer: stripeCustomerId } : {}),
-    client_reference_id: actor.organizationId,
-    metadata,
-    subscription_data: { metadata },
-    success_url: trustedBillingUrl('/billing', { checkout: 'success' }),
-    cancel_url: trustedBillingUrl('/billing', { checkout: 'cancelled' }),
-  }))
-  if (!session.url) fail(502, 'BILLING_PROVIDER_ERROR', 'Stripe did not return a checkout URL')
-  return session.url
-}
-
-async function scheduleDowngrade(
-  stripe: Stripe,
-  subscription: Stripe.Subscription,
-  targetPriceId: string,
-  metadata: Stripe.MetadataParam,
-): Promise<Date> {
-  const item = subscription.items.data[0]
-  if (!item || subscription.items.data.length !== 1) {
-    fail(409, 'UNSUPPORTED_SUBSCRIPTION', 'This subscription cannot be changed through FlowSuite billing')
-  }
-  const effectiveAt = new Date(item.current_period_end * 1000)
-  if (effectiveAt <= new Date()) {
-    fail(409, 'BILLING_PERIOD_ENDED', 'The billing period has ended. Refresh your subscription before changing plans.')
-  }
-  let schedule: Stripe.SubscriptionSchedule
-  if (subscription.schedule) {
-    schedule = typeof subscription.schedule === 'string'
-      ? await stripeRequest(() => stripe.subscriptionSchedules.retrieve(subscription.schedule as string))
-      : subscription.schedule
-  } else {
-    schedule = await stripeRequest(() => stripe.subscriptionSchedules.create({ from_subscription: subscription.id }))
-  }
-  const currentPhase = schedule.phases.find((phase) =>
-    phase.start_date <= Math.floor(Date.now() / 1000)
-    && (phase.end_date === null || phase.end_date > Math.floor(Date.now() / 1000)))
-  if (!currentPhase) fail(409, 'UNSUPPORTED_SUBSCRIPTION', 'The current billing phase could not be determined')
-
-  await stripeRequest(() => stripe.subscriptionSchedules.update(schedule.id, {
-    end_behavior: 'release',
-    phases: [
-      {
-        start_date: currentPhase.start_date,
-        end_date: item.current_period_end,
-        items: currentPhase.items.map((phaseItem) => ({
-          price: typeof phaseItem.price === 'string' ? phaseItem.price : phaseItem.price.id,
-          quantity: phaseItem.quantity ?? 1,
-        })),
-        proration_behavior: 'none',
-      },
-      {
-        start_date: item.current_period_end,
-        iterations: 1,
-        items: [{ price: targetPriceId, quantity: item.quantity ?? 1 }],
-        proration_behavior: 'none',
-        metadata,
-      },
-    ],
-  }))
-  return effectiveAt
-}
-
 export function createBillingRouter(
   database: PrismaClient = prisma,
-  stripeFactory: StripeFactory = createStripeClient,
 ): Router {
   const router = Router()
   router.use(authenticateWorkspace(database))
@@ -242,36 +140,36 @@ export function createBillingRouter(
     const actor = context(response)
     const { pageSize } = pagination(request)
     const startingAfter = request.query.startingAfter
-    if (startingAfter !== undefined && (typeof startingAfter !== 'string' || !/^in_[A-Za-z0-9]+$/.test(startingAfter))) {
-      fail(400, 'INVALID_INPUT', 'startingAfter must be a valid Stripe invoice ID')
+    if (startingAfter !== undefined && (typeof startingAfter !== 'string' || !/^skip_\d+$/.test(startingAfter))) {
+      fail(400, 'INVALID_INPUT', 'startingAfter must be a valid Razorpay invoice cursor')
     }
     const subscription = await database.subscription.findUnique({
       where: { organizationId: actor.organizationId },
-      select: { stripeCustomerId: true },
+      select: { razorpaySubscriptionId: true },
     })
-    if (!subscription?.stripeCustomerId) {
+    if (!subscription?.razorpaySubscriptionId) {
       response.json({ items: [], hasMore: false, nextCursor: null })
       return
     }
-    const invoices = await stripeRequest(() => stripeFactory().invoices.list({
-      customer: subscription.stripeCustomerId as string,
-      limit: pageSize,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    }))
+    const skip = startingAfter ? Number(String(startingAfter).slice(5)) : 0
+    const invoices = await razorpayRequest<{ items: RazorpayInvoice[]; count: number }>(
+      `/invoices?subscription_id=${encodeURIComponent(subscription.razorpaySubscriptionId)}&count=${pageSize}&skip=${skip}`,
+    )
+    const hasMore = invoices.items.length === pageSize && skip + invoices.items.length < invoices.count
     response.json({
-      items: invoices.data.map((invoice) => ({
+      items: invoices.items.map((invoice) => ({
         id: invoice.id,
-        number: invoice.number,
+        number: invoice.invoice_number ?? invoice.id,
         status: invoice.status,
         currency: invoice.currency.toUpperCase(),
         amountPaid: invoice.amount_paid / 100,
         amountDue: invoice.amount_due / 100,
-        createdAt: new Date(invoice.created * 1000),
-        hostedInvoiceUrl: invoice.hosted_invoice_url,
-        invoicePdfUrl: invoice.invoice_pdf,
+        createdAt: new Date((invoice.issued_at ?? invoice.created_at) * 1000),
+        hostedInvoiceUrl: invoice.short_url ?? null,
+        invoicePdfUrl: null,
       })),
-      hasMore: invoices.has_more,
-      nextCursor: invoices.has_more ? invoices.data.at(-1)?.id ?? null : null,
+      hasMore,
+      nextCursor: hasMore ? `skip_${skip + invoices.items.length}` : null,
     })
   })
 
@@ -294,37 +192,40 @@ export function createBillingRouter(
       fail(409, 'CURRENCY_CHANGE_UNSUPPORTED', 'Changing billing currency is not supported')
     }
 
-    const stripe = stripeFactory()
-    const targetPriceId = targetPlan.monthlyPrice.toNumber() > 0
-      ? await stripePriceForPlan(stripe, targetPlan)
+    if (subscription.legacyStripeSubscriptionId) {
+      fail(409, 'LEGACY_BILLING_SUBSCRIPTION', 'This organization has an older Stripe subscription. Resolve it before starting Razorpay billing.')
+    }
+    const existing = subscription.razorpaySubscriptionId
+      ? await razorpayRequest<RazorpaySubscription>(`/subscriptions/${encodeURIComponent(subscription.razorpaySubscriptionId)}`)
       : null
-    const metadata = stripeActorMetadata(actor, actor.organizationId, targetPlan.id)
-    const existingStripeSubscription = subscription.stripeSubscriptionId
-      ? await stripeRequest(() => stripe.subscriptions.retrieve(subscription.stripeSubscriptionId as string))
-      : null
-    if (!existingStripeSubscription || ['canceled', 'incomplete_expired'].includes(existingStripeSubscription.status)) {
+    if (existing?.status === 'created' && existing.short_url) {
+      response.status(200).json({ checkoutUrl: existing.short_url, planChange: 'checkout' })
+      return
+    }
+    if (!existing || ['cancelled', 'completed', 'expired'].includes(existing.status)) {
       if (targetPlan.monthlyPrice.toNumber() <= 0) {
         fail(409, 'PLAN_ALREADY_ACTIVE', 'This organization is already on the Free plan')
       }
-      const checkoutUrl = await createCheckoutSession(
-        stripe,
-        actor,
-        targetPlan,
-        targetPriceId as string,
-        subscription.stripeCustomerId,
-      )
-      response.status(201).json({ checkoutUrl, planChange: 'checkout' })
+      const gatewayPlanId = await razorpayPlanId(targetPlan)
+      const created = await razorpayRequest<RazorpaySubscription>('/subscriptions', 'POST', {
+        plan_id: gatewayPlanId,
+        total_count: 1200,
+        quantity: 1,
+        customer_notify: true,
+        notes: { organizationId: actor.organizationId, planId: targetPlan.id },
+      })
+      if (!created.short_url) fail(502, 'BILLING_PROVIDER_ERROR', 'Razorpay did not return a subscription checkout URL')
+      await database.subscription.update({ where: { id: subscription.id }, data: { razorpaySubscriptionId: created.id } })
+      response.status(201).json({ checkoutUrl: created.short_url, planChange: 'checkout' })
       return
     }
 
-    const activeStatus = ['active', 'trialing', 'past_due'].includes(existingStripeSubscription.status)
+    const activeStatus = ['active', 'authenticated', 'pending', 'halted'].includes(existing.status)
     if (!activeStatus) fail(409, 'SUBSCRIPTION_NOT_CHANGEABLE', 'The current subscription cannot be changed yet')
     if (targetPlan.monthlyPrice.toNumber() === 0) {
-      const cancelled = await stripeRequest(() => stripe.subscriptions.update(existingStripeSubscription.id, {
-        cancel_at_period_end: true,
-        metadata,
-      }))
-      const endTimestamp = cancelled.items.data[0]?.current_period_end
+      const cancelled = await razorpayRequest<RazorpaySubscription>(`/subscriptions/${existing.id}/cancel`, 'POST', { cancel_at_cycle_end: true })
+      const endTimestamp = cancelled.current_end ?? existing.current_end
+      await database.subscription.update({ where: { id: subscription.id }, data: { status: 'CANCELLED', renewsAt: endTimestamp ? new Date(endTimestamp * 1000) : null } })
       response.json({
         planChange: 'cancellation_scheduled',
         effectiveAt: endTimestamp ? new Date(endTimestamp * 1000) : null,
@@ -332,25 +233,19 @@ export function createBillingRouter(
       return
     }
 
-    if (targetPlan.monthlyPrice.lessThan(subscription.plan.monthlyPrice)) {
-      if (!targetPriceId) fail(503, 'BILLING_NOT_CONFIGURED', `Stripe pricing is not configured for the ${targetPlan.name} plan`)
-      const effectiveAt = await scheduleDowngrade(stripe, existingStripeSubscription, targetPriceId, metadata)
-      response.json({ planChange: 'downgrade_scheduled', effectiveAt })
-      return
+    if (existing.payment_method && existing.payment_method !== 'card') {
+      fail(409, 'PLAN_CHANGE_UNSUPPORTED_PAYMENT_METHOD', 'Razorpay allows in-place plan changes only for card subscriptions. Cancel at period end and create a new subscription to change plans.')
     }
-
-    const item = existingStripeSubscription.items.data[0]
-    if (!item || existingStripeSubscription.items.data.length !== 1) {
-      fail(409, 'UNSUPPORTED_SUBSCRIPTION', 'This subscription cannot be changed through FlowSuite billing')
-    }
-    await stripeRequest(() => stripe.subscriptions.update(existingStripeSubscription.id, {
-      items: [{ id: item.id, price: targetPriceId as string }],
-      proration_behavior: 'always_invoice',
-      payment_behavior: 'pending_if_incomplete',
-      metadata,
-      cancel_at_period_end: false,
-    }))
-    response.json({ planChange: 'upgrade_pending_webhook' })
+    const gatewayPlanId = await razorpayPlanId(targetPlan)
+    const downgrade = targetPlan.monthlyPrice.lessThan(subscription.plan.monthlyPrice)
+    const changed = await razorpayRequest<RazorpaySubscription>(`/subscriptions/${existing.id}`, 'PATCH', {
+      plan_id: gatewayPlanId,
+      schedule_change_at: downgrade ? 'cycle_end' : 'now',
+      customer_notify: true,
+    })
+    response.json(downgrade
+      ? { planChange: 'downgrade_scheduled', effectiveAt: changed.current_end ? new Date(changed.current_end * 1000) : null }
+      : { planChange: 'upgrade_pending_webhook' })
   })
 
   router.post('/cancel', requireRoles(...billingManagers), async (_request, response) => {
@@ -359,34 +254,16 @@ export function createBillingRouter(
       where: { organizationId: actor.organizationId },
       include: { plan: true },
     })
-    if (!subscription || !subscription.stripeSubscriptionId) {
+    if (!subscription || !subscription.razorpaySubscriptionId) {
       fail(409, 'NO_PAID_SUBSCRIPTION', 'There is no paid subscription to cancel')
     }
-    const stripe = stripeFactory()
-    const cancelled = await stripeRequest(() => stripe.subscriptions.update(subscription.stripeSubscriptionId as string, {
-      cancel_at_period_end: true,
-      metadata: stripeActorMetadata(actor, actor.organizationId, subscription.planId),
-    }))
-    const endTimestamp = cancelled.items.data[0]?.current_period_end
+    const cancelled = await razorpayRequest<RazorpaySubscription>(`/subscriptions/${subscription.razorpaySubscriptionId}/cancel`, 'POST', { cancel_at_cycle_end: true })
+    const endTimestamp = cancelled.current_end
+    await database.subscription.update({ where: { id: subscription.id }, data: { status: 'CANCELLED', renewsAt: endTimestamp ? new Date(endTimestamp * 1000) : subscription.renewsAt } })
     response.json({
       planChange: 'cancellation_scheduled',
       effectiveAt: endTimestamp ? new Date(endTimestamp * 1000) : null,
     })
-  })
-
-  router.delete('/cancellation', requireRoles(...billingManagers), async (_request, response) => {
-    const actor = context(response)
-    const subscription = await database.subscription.findUnique({
-      where: { organizationId: actor.organizationId },
-      select: { stripeSubscriptionId: true, planId: true },
-    })
-    if (!subscription?.stripeSubscriptionId) fail(409, 'NO_PAID_SUBSCRIPTION', 'There is no paid subscription to update')
-    const stripe = stripeFactory()
-    const updated = await stripeRequest(() => stripe.subscriptions.update(subscription.stripeSubscriptionId as string, {
-      cancel_at_period_end: false,
-      metadata: stripeActorMetadata(actor, actor.organizationId, subscription.planId),
-    }))
-    response.json({ planChange: 'cancellation_reversed', status: updated.status })
   })
 
   return router

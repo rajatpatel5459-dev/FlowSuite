@@ -26,27 +26,27 @@ Before publishing a hosted instance, provision the following; none is configured
 | TLS termination and certificate | HTTPS and secure browser cookies; may be host load balancer or reverse proxy | **PENDING** |
 | Durable PostgreSQL service/storage and backup policy | Application state; establish retention and test restore before launch | **PENDING** |
 | Host secret store | Database password, JWT and CSRF secrets, trusted origin and provider settings | **PENDING** |
-| Production email delivery decision/service | Password resets and invitations | **BLOCKED** by current product scope: D-03 permits Mailpit only for local development and prohibits an external provider. Production email workflows are therefore not deploy-ready. |
-| Stripe test-mode onboarding and secrets | Paid checkout/webhook acceptance | **BLOCKED** pending mentor approval; see final acceptance report. |
+| Production SMTP provider and verified sender domain | Password resets and invitations | **IMPLEMENTED; CONFIGURATION PENDING**: production sends through authenticated Nodemailer SMTP. Configure `EMAIL_PROVIDER=smtp`, SMTP host/port/TLS/user/password, and `EMAIL_FROM` on the backend service, then verify delivery. |
+| Razorpay account, monthly plan IDs, API keys and webhook secret | Paid checkout/webhook acceptance | **CONFIGURATION PENDING**; configure test mode first, then live mode for production. |
 
-The checked-in Compose file is a **local** configuration: every published port binds to `127.0.0.1`, backend `NODE_ENV` defaults to `development`, `COOKIE_SECURE` defaults to `false`, and SMTP is intentionally restricted in application code to local Mailpit hosts. The frontend image listens on 8080 and proxies API requests to the internal backend. A hosted deployment needs an approved public ingress/TLS route and production-specific configuration; do not expose PostgreSQL, Redis, or Mailpit. Set exact trusted `WEB_ORIGIN` values and `COOKIE_SECURE=true` in production. The code's email restriction means an external SMTP hostname will be refused; do not bypass this guard without a separately approved product change.
+The checked-in Compose file is a **local** configuration: every published port binds to `127.0.0.1`, backend `NODE_ENV` defaults to `development`, and `COOKIE_SECURE` defaults to `false`. Local email uses Mailpit; production email uses authenticated SMTP and never falls back to Mailpit. A hosted deployment needs an approved public ingress/TLS route and production-specific configuration; do not expose PostgreSQL, Redis, or Mailpit. Set exact trusted `WEB_ORIGIN` values and `COOKIE_SECURE=true` in production.
 
 ## Runtime configuration inventory
 
 - Compose database and application secrets: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `JWT_SECRET`, `CSRF_SECRET`.
 - Production application settings: `NODE_ENV=production`, `WEB_ORIGIN=https://<approved-domain>` (exact origin), `COOKIE_SECURE=true`; backend `PORT` is 3000 and frontend container port is 8080. Host port exposure must be handled by the selected ingress design, not by publishing database/Redis ports.
-- Direct backend runs additionally need `DATABASE_URL`, `REDIS_URL`, and local development `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`. Current production mail delivery is blocked by D-03.
+- Local development email uses `EMAIL_PROVIDER=mailpit`, `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM`. Production email uses `EMAIL_PROVIDER=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `EMAIL_FROM` set to a sender on a domain verified with the provider. Store the SMTP password only in the backend secret store. Render Free blocks outbound SMTP ports 25, 465, and 587; port 25 is blocked on every plan, while paid services permit 465/587. On a Free service, use an alternate provider-supported SMTP port only after confirming Render permits it, or upgrade the backend service.
 - `TEST_DATABASE_URL` belongs only in test environments and must refer to a separate `_test` database; do not configure it in a production runtime.
-- `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_STARTER_MONTHLY`, and `STRIPE_PRICE_PROFESSIONAL_MONTHLY` remain blocked pending mentor approval. This guide does not provide or set their values.
+- Razorpay server-side settings: `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and `RAZORPAY_PLAN_<PLAN_NAME>_MONTHLY` (for example, `RAZORPAY_PLAN_STARTER_MONTHLY`). Create monthly Razorpay Plans whose amount and INR currency match the seeded FlowSuite plans. Set the webhook URL to `https://<api-domain>/v1/billing/webhooks/razorpay` and subscribe to subscription lifecycle events (`subscription.activated`, `subscription.charged`, `subscription.updated`, `subscription.pending`, `subscription.halted`, `subscription.cancelled`, and `subscription.completed`). Store the live key secret and webhook secret only in the backend host's secret store; never expose them to the frontend.
 - No object storage is required by current application code. Redis is present in Compose but currently unused by application code.
 
-For eventual paid-plan test acceptance, configure the server-side Stripe variables only after mentor approval; see [final acceptance](./FINAL-ACCEPTANCE-REPORT.md). Never place Stripe secrets in frontend variables or build arguments.
+Before production billing, verify a sandbox checkout and webhook delivery end to end, then replace the sandbox key pair, webhook secret, and plan IDs with live-mode values. In Razorpay, the webhook secret is configured independently of the API key secret. Never place these credentials in frontend variables or build arguments.
 
 ## Readiness status
 
 - Local Compose configuration, image builds, service health and HTTP smoke checks: **PASS**.
 - Fresh migration and seed on isolated test database: **PASS**.
 - Hosted provider/domain/TLS, production secret management, backups and restore drill: **PENDING** (provider/domain not selected).
-- Production email delivery: **BLOCKED** by current local-only Mailpit scope.
-- Stripe provider test-mode end-to-end: **BLOCKED** pending mentor approval; local signature and lifecycle tests pass.
+- Production SMTP code path: **IMPLEMENTED**; provider credentials, verified sender domain, and live delivery acceptance: **PENDING**.
+- Razorpay provider test-mode end-to-end: **PENDING**; configure matching sandbox plans and webhook delivery, then validate checkout, renewal, payment failure, cancellation and invoice links before enabling live billing.
 - External deployment: **PENDING** explicit approval and deployment target selection; none performed.

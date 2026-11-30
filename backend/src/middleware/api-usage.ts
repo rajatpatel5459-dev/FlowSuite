@@ -7,7 +7,7 @@ import { ApiError, fail, withOrganizationLock } from '../modules/common.js'
 
 function isUnmeteredPath(path: string): boolean {
   return path.startsWith('/v1/auth/')
-    || path === '/v1/billing/webhooks/stripe'
+    || path === '/v1/billing/webhooks/razorpay'
 }
 
 export function createApiUsageMiddleware(database: PrismaClient = prisma) {

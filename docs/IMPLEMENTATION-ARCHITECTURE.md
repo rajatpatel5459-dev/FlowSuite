@@ -8,7 +8,7 @@ The React/Vite frontend (`frontend/src`) provides authentication, dashboard, pro
 
 Protected workspace requests send a short-lived access token as a bearer token. Authentication resolves the user’s active membership and stores its organization and role in request context. A route then applies role checks and validates inputs before Prisma queries PostgreSQL. Prisma schema and SQL migrations define the persisted relationships and database-level tenant constraints.
 
-The Compose stack has five services: frontend, backend, PostgreSQL, Redis, and Mailpit. The backend sends password-reset and invitation email over SMTP to local Mailpit. Redis is started and exposed by Compose but the backend has no Redis client or Redis usage in its source; it currently performs no cache, queue, rate-limit, or usage-counter work through Redis.
+The Compose stack has five services: frontend, backend, PostgreSQL, Redis, and Mailpit. Local password-reset and invitation email goes over SMTP to Mailpit. Production email uses authenticated Nodemailer SMTP, with credentials and sender configured only on the backend. Redis is started and exposed by Compose but the backend has no Redis client or Redis usage in its source; it currently performs no cache, queue, rate-limit, or usage-counter work through Redis.
 
 ## Multi-tenancy
 
@@ -42,7 +42,7 @@ Two limit paths are currently enforced:
 - **Seats:** invitation creation and acceptance count active memberships plus pending, unexpired invitations against the subscription’s plan seat limit. PostgreSQL organization-scoped advisory locks serialize those operations and acceptance converts the reservation into membership.
 - **Projects:** project creation and reactivation count active projects against the plan limit. A null project limit means unlimited. Capacity checks run under the organization lock.
 
-Plans store prices, capacity, and feature flags as configuration. Named entitlements resolve from `Plan.features`; the advanced analytics endpoint enforces `ADVANCED_ANALYTICS` server-side. Seat and project capacity checks use the effective subscription plan and organization-scoped transactions. API requests use UTC calendar-month counters serialized with an organization advisory lock; health, auth, Stripe webhook, and rejected over-limit requests are excluded. Stripe test-mode checkout and signed webhooks update subscriptions transactionally and idempotently. Plan changes take effect only after Stripe confirmation; the billing UI reads real plan, subscription, usage, and invoice APIs. Payment failures enter `PAST_DUE` with a seven-day grace policy adopted during Phase 4 (the duration is not prescribed by the PRD). Cancellation preserves paid access through the period end, then returns effective limits to Free.
+Plans store prices, capacity, and feature flags as configuration. Named entitlements resolve from `Plan.features`; the advanced analytics endpoint enforces `ADVANCED_ANALYTICS` server-side. Seat and project capacity checks use the effective subscription plan and organization-scoped transactions. API requests use UTC calendar-month counters serialized with an organization advisory lock; health, auth, Razorpay webhook, and rejected over-limit requests are excluded. Razorpay hosted subscription checkout and signed webhooks update subscriptions idempotently. Plan changes take effect only after Razorpay confirmation; the billing UI reads real plan, subscription, usage, and invoice APIs. Payment failures enter `PAST_DUE` with a seven-day grace policy. Cancellation preserves paid access through the period end, then returns effective limits to Free.
 
 ## Data, migrations, and security boundaries
 
@@ -53,7 +53,7 @@ Routes use shared validation for object bodies, allowed fields, text, email, UUI
 ## Explicit implementation gaps
 
 - Redis is infrastructure-only; application integration is absent.
-- Billing lifecycle behavior and webhooks require Phase 4 integration/security acceptance with Stripe test-mode configuration.
-- External production email delivery is absent; the mailer is restricted to local Mailpit/localhost.
+- Billing lifecycle behavior requires Razorpay sandbox acceptance with matching monthly Plans and signed webhook delivery before production activation.
+- Production email delivery is implemented through authenticated SMTP; it requires provider credentials, a verified sender domain, and deployment acceptance.
 - Login rate limiting is not implemented.
 - Customer-project links, task deletion, and invitation resend/revoke are not implemented.

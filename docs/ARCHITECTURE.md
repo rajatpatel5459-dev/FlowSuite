@@ -15,10 +15,10 @@ Browser
       | Prisma queries constrained by authenticated organization
       +---------------------> PostgreSQL
       +---------------------> Redis (usage counters / rate limiting)
-      +---------------------> Stripe test mode (checkout / signed webhooks)
+      +---------------------> Razorpay (subscription checkout / signed webhooks)
 ```
 
-The SPA is a client of a stateless REST API. The API authenticates requests, derives user, organization and role from trusted server-side membership data, authorizes the operation, validates input, then performs organization-filtered database access. Redis supports usage counters and rate limiting; PostgreSQL remains the persistent source of application and plan configuration data. Stripe is test-mode only. (§5.1, §5.5–§5.6)
+The SPA is a client of a stateless REST API. The API authenticates requests, derives user, organization and role from trusted server-side membership data, authorizes the operation, validates input, then performs organization-filtered database access. Redis supports usage counters and rate limiting; PostgreSQL remains the persistent source of application and plan configuration data. Razorpay is configured through backend-only environment secrets. (§5.1, §5.5–§5.6)
 
 ## Approved implementation decisions
 
@@ -28,7 +28,7 @@ These decisions resolve implementation details without changing PRD scope or pri
 |---|---|
 | D-01 tenant root | `Organization.id` is tenant root; no self-referencing Organization `organization_id`; all tenant-owned entities have `organization_id`; every query is organization-scoped and backend-authorized. |
 | D-02 roles | Owner has full organization-level control. Admin/Manager retain FR-20 project create/update/archive; Manager creates and assigns tasks per FR-22; Member updates status only on own assigned tasks. Apply the final matrix in REQUIREMENTS consistently in frontend and backend/API. |
-| D-03 invitations | Mailpit is local-development-only; no external production provider. Seat usage is active memberships (Owner counted once) plus pending unexpired invitations; acceptance atomically converts the reservation; invitees receive Member by default. Expired invitations are invalid and no longer reserve seats. Exact expiry duration and resend/revocation behavior remain open. |
+| D-03 invitations/email | Mailpit handles local development email; production password-reset and invitation email use authenticated Nodemailer SMTP. Seat usage is active memberships (Owner counted once) plus pending unexpired invitations; acceptance atomically converts the reservation; invitees receive Member by default. Expired invitations are invalid and no longer reserve seats. Exact expiry duration and resend/revocation behavior remain open. |
 | D-04 auth/CSRF | 15-minute access JWT and 30-day refresh session; rotate refresh tokens and detect reuse; logout invalidates active refresh session; secure time-limited password-reset token. Refresh cookie is Secure/HttpOnly/SameSite=Strict; refresh tokens are never available to JS. Signed double-submit CSRF token and exact Origin allowlist checks protect refresh/logout and other cookie-authenticated mutations. |
 | D-05 visibility | Owner/Admin/Manager may manage same-organization direct project assignments. A Member can view a project if directly assigned or assigned at least one task in it; can view only their assigned tasks and update only their status. Backend enforces visibility and organization scope. |
 
@@ -60,10 +60,10 @@ Navigation entries must not be used as security controls; every route-backed ope
 ## Backend boundaries
 
 1. **HTTP/API layer:** Express routes, authentication middleware, organization/membership resolution, role guards, CSRF/origin middleware for cookie-authenticated state-changing requests, input validation, and consistent error conversion. (§4.1, §8.1, §8.3; D-04)
-2. **Business modules:** authentication/account recovery; organization/membership/invites; projects/tasks; customers; plans/entitlements/usage; Stripe billing/webhooks; dashboard; audit log. Modules implement the functional requirements in §6 and FR-01–FR-51.
+2. **Business modules:** authentication/account recovery; organization/membership/invites; projects/tasks; customers; plans/entitlements/usage; Razorpay billing/webhooks; dashboard; audit log. Modules implement the functional requirements in §6 and FR-01–FR-51.
 3. **Persistence layer:** Prisma and PostgreSQL. Tenant-owned reads and writes take the authenticated `organization_id` as a required scope; authorization must not rely on a caller-supplied tenant ID. (§5.6, §8.1)
 4. **Cache/rate-limit/reset layer:** Redis for usage counters and rate limiting, with BullMQ available for the one simple usage-reset job specified in Option A. No other background queue/scheduled-worker scope is included. Cache failures and synchronization policy need an explicit design decision before implementation; do not make a cache the sole authority for plan configuration. (§3.2, §5.1, §5.5, §6.1 FR-06, §6.5 FR-42)
-5. **Billing integration:** Stripe test checkout and webhook processing; webhook authenticity is verified using Stripe's signature mechanism, with event processing designed for safe retries. Detailed events/idempotency behavior require clarification. (§6.5 FR-41; §8.3)
+5. **Billing integration:** Razorpay subscription checkout and webhook processing; webhook authenticity is verified against the exact raw request body with HMAC-SHA256, with duplicate event IDs recorded for idempotency. (§6.5 FR-41; §8.3)
 6. **API contract:** OpenAPI/Swagger or equivalent covers all implemented routes. (§8.5)
 
 ## Project Directory Structure
@@ -192,11 +192,11 @@ The PRD's §5.6 listing of `organizations` among tables with `organization_id` w
 - Business modules request named entitlements/limit checks; they do not branch on plan names. (§7.1)
 - Enforce seat limits on membership admission, project limits on project creation, and API request limits on API usage. Give a clear actionable rejection for the specific over-limit action. Exact counting and reset semantics remain open. (FR-42–FR-43, §7)
 - D-03 requires counting active memberships (including Owner once) plus pending, unexpired invitations as seats, with transactional reservation conversion at acceptance.
-- Apply a new subscription/plan state only after the Stripe webhook is successfully verified and processed. (§6.5 FR-41, §9)
+- Apply a new subscription/plan state only after the Razorpay webhook is successfully verified and processed. (§6.5 FR-41, §9)
 
 ## Error handling and observability scope
 
-Return a consistent JSON error containing code, message, and HTTP status; user-facing responses must not reveal raw stack traces. Surface database and Stripe errors as readable failures. (§8.3) Advanced observability is out of scope (§3.2).
+Return a consistent JSON error containing code, message, and HTTP status; user-facing responses must not reveal raw stack traces. Surface database and Razorpay errors as readable failures. (§8.3) Advanced observability is out of scope (§3.2).
 
 ## Testing and quality gates
 

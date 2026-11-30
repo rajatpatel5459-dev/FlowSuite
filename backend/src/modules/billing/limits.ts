@@ -78,6 +78,6 @@ export function currentBillingPeriod(now = new Date()): { start: Date; end: Date
   return { start, end }
 }
 
-export function billingCycleFromStripeInterval(interval: string | undefined): BillingCycle {
+export function billingCycleFromInterval(interval: string | undefined): BillingCycle {
   return interval === 'year' ? BillingCycle.YEARLY : BillingCycle.MONTHLY
 }

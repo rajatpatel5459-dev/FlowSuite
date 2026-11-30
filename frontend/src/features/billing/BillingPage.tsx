@@ -224,7 +224,7 @@ export default function BillingPage({ accessToken, role }: BillingPageProps) {
         const when = result.effectiveAt ? new Date(result.effectiveAt).toLocaleDateString() : 'the end of the billing period'
         setNotice(`Your plan change is scheduled for ${when}. Your current plan stays active until then.`)
       } else {
-        setNotice('Plan change submitted. Your plan and limits update after Stripe confirms payment by webhook.')
+        setNotice('Plan change submitted. Your plan and limits update after Razorpay confirms payment by webhook.')
       }
       await refresh()
     } catch (reason) {
@@ -251,21 +251,6 @@ export default function BillingPage({ accessToken, role }: BillingPageProps) {
     }
   }
 
-  async function resumeSubscription() {
-    setBusyPlan('cancellation')
-    setError('')
-    setNotice('')
-    try {
-      await apiRequest('/v1/billing/cancellation', accessToken, { method: 'DELETE' })
-      setNotice('Subscription cancellation reversed.')
-      await refresh()
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Unable to resume the subscription.')
-    } finally {
-      setBusyPlan('')
-    }
-  }
-
   const checkoutState = new URLSearchParams(window.location.search).get('checkout')
   const subscriptionStatus = subscription?.status ?? usage?.subscriptionStatus ?? ''
   const isCancellationScheduled = subscriptionStatus === 'CANCELLED' && Boolean(subscription?.renewsAt)
@@ -279,7 +264,7 @@ export default function BillingPage({ accessToken, role }: BillingPageProps) {
       {error && <p className="form-message error-message" role="alert">{error}</p>}
       {notice && <p className="form-message success-message" role="status">{notice}</p>}
       {checkoutState === 'success' && <p className="form-message success-message" role="status">
-        Checkout returned successfully. Subscription changes take effect only after a verified Stripe webhook; refresh to see the current status.
+        Checkout returned successfully. Subscription changes take effect after Razorpay confirms them by webhook; refresh to see the current status.
       </p>}
       {checkoutState === 'cancelled' && <p className="form-message" role="status">Checkout was cancelled. No plan change was applied.</p>}
 
@@ -299,9 +284,7 @@ export default function BillingPage({ accessToken, role }: BillingPageProps) {
           </p>}
           {isOwner && subscription.plan.monthlyPrice > 0 && (
             <div className="billing-current-actions">
-              {isCancellationScheduled
-                ? <button className="secondary-button" disabled={busyPlan !== ''} onClick={() => void resumeSubscription()} type="button">Keep subscription</button>
-                : <button className="quiet-button billing-cancel-button" disabled={busyPlan !== ''} onClick={() => void cancelSubscription()} type="button">Cancel at period end</button>}
+              {!isCancellationScheduled && <button className="quiet-button billing-cancel-button" disabled={busyPlan !== ''} onClick={() => void cancelSubscription()} type="button">Cancel at period end</button>}
             </div>
           )}
         </section>
@@ -323,7 +306,7 @@ export default function BillingPage({ accessToken, role }: BillingPageProps) {
 
       <section className="billing-plans-section" aria-labelledby="billing-plans-heading">
         <div className="billing-section-heading"><div><p className="eyebrow">Plans</p><h2 id="billing-plans-heading">Choose the right plan</h2>
-          <p>Plan changes are verified by Stripe before limits or entitlements change.</p></div></div>
+          <p>Plan changes are verified by Razorpay before limits or entitlements change.</p></div></div>
         <div className="billing-plan-grid">
           {plans.map((plan) => (
             <article className={`panel billing-plan-card${plan.isCurrent ? ' billing-plan-current' : ''}`} key={plan.id}>
@@ -352,7 +335,7 @@ export default function BillingPage({ accessToken, role }: BillingPageProps) {
 
       {isOwner && (
         <section className="panel billing-invoices" aria-labelledby="billing-invoices-heading">
-          <div className="panel-heading"><div><h2 id="billing-invoices-heading">Billing history</h2><p>Invoices from Stripe test mode.</p></div></div>
+          <div className="panel-heading"><div><h2 id="billing-invoices-heading">Billing history</h2><p>Invoices from Razorpay.</p></div></div>
           {invoices.length
             ? <div className="billing-invoice-list">{invoices.map((invoice) => (
               <article className="billing-invoice-row" key={invoice.id}>
