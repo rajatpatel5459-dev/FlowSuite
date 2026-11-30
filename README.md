@@ -46,7 +46,7 @@ Compose runs:
 
 The frontend and backend API are bound to loopback by default. PostgreSQL and Redis use Docker's configured host port mappings. Compose connects services internally using the `postgres`, `redis`, `mailpit`, and `backend` service names. The frontend proxies `/api/...` requests to the backend and removes the `/api` prefix.
 
-Compose does **not** automatically run Prisma migrations or seed plan data. For initial local setup, follow the database steps below using the host-published PostgreSQL service. Ensure the backend CLI's `DATABASE_URL` points to the same Compose database and credentials before running migrations or seeding.
+The backend container applies pending Prisma migrations at startup. Compose does **not** seed plan data automatically; follow the database seed step below using the host-published PostgreSQL service. Ensure the backend CLI's `DATABASE_URL` points to the same Compose database and credentials before seeding.
 
 To run the backend and frontend directly on the host instead, start their dependencies in Docker:
 

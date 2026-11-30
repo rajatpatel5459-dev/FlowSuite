@@ -13,7 +13,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Compose uses loopback bindings for the frontend, API, database, Redis and Mailpit. Local verification on 13 November 2026 showed all five services healthy, API `GET /health` returning `ok`, and frontend HTTP 200. `docker compose config --quiet` and Docker builds for the backend and frontend images pass. Apply migrations with `npm run db:migrate:deploy` from `backend/` and seed plans with `npm run db:seed` against the intended database before first use. Keep a separate `_test` database for integration checks.
+Compose uses loopback bindings for the frontend, API, database, Redis and Mailpit. Local verification on 13 November 2026 showed all five services healthy, API `GET /health` returning `ok`, and frontend HTTP 200. `docker compose config --quiet` and Docker builds for the backend and frontend images pass. The backend container applies pending migrations at startup; seed plans with `npm run db:seed` against the intended database before first use. Keep a separate `_test` database for integration checks.
 
 ## Hosted deployment prerequisites
 
